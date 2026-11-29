@@ -770,15 +770,20 @@ app.get("/api/latest-from-playlist", async (req, res) => {
       return (d >= 1 && d <= 31 && mo >= 0 && mo < 12) ? { d, m: mo } : null;
     };
     const doSabado = (t: string) => { const dt = dataDoTitulo(t); return !!dt && dt.d === sabado.getDate() && dt.m === sabado.getMonth(); };
-    // v.196: a playlist oficial às vezes demora dias pra receber o episódio da semana (o canal Adventistas Brasil já publicou o vídeo,
-    // mas ele ainda não entrou na playlist). Se nenhum item da playlist é do sábado certo, procura o episódio pela data no título.
-    if (id === "PLtT7fGpN_s4LFJT9TOe88jv4duR7ANaVc" && !entries.slice(0, 30).some(e => doSabado(e.title))) {
-      try {
-        const MES_PT = ["janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"];
-        const found = await searchYouTubeVideos(`Informativo Mundial das Missões ${sabado.getDate()} de ${MES_PT[sabado.getMonth()]} de ${sabado.getFullYear()}`);
-        const hit = found.find(v => /adventistas brasil/i.test(v.channel) && /informativo mundial das miss/i.test(v.title) && !/infantil|menores|libras|lsb|audio|áudio|em seguran/i.test(v.title) && doSabado(v.title));
-        if (hit) entries.unshift({ videoId: hit.videoId, title: hit.title, published: new Date(now - 60000).toISOString(), views: -1 } as any);
-      } catch { /* sem busca: segue com a playlist */ }
+    // v.196/197: a playlist oficial às vezes demora dias pra receber o episódio da semana (o canal Adventistas Brasil já publicou o vídeo,
+    // mas ele ainda não entrou na playlist). Se nenhum item da playlist é do sábado certo, procura o episódio pela data no título —
+    // primeiro o do próximo sábado e, se ainda não saiu, o do sábado anterior (que é o mais novo de verdade).
+    if (id === "PLtT7fGpN_s4LFJT9TOe88jv4duR7ANaVc") {
+      const MES_PT = ["janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"];
+      for (const alvo of [sabado, new Date(sabado.getFullYear(), sabado.getMonth(), sabado.getDate() - 7)]) {
+        const bate = (t: string) => { const dt = dataDoTitulo(t); return !!dt && dt.d === alvo.getDate() && dt.m === alvo.getMonth(); };
+        if (entries.slice(0, 30).some(e => bate(e.title))) break;
+        try {
+          const found = await searchYouTubeVideos(`Informativo Mundial das Missões ${alvo.getDate()} de ${MES_PT[alvo.getMonth()]} de ${alvo.getFullYear()}`);
+          const hit = found.find(v => /adventistas brasil/i.test(v.channel) && /informativo mundial das miss/i.test(v.title) && !/infantil|menores|libras|lsb|audio|áudio|em seguran/i.test(v.title) && bate(v.title));
+          if (hit) { entries.unshift({ videoId: hit.videoId, title: hit.title, published: new Date(now - 60000).toISOString(), views: -1 } as any); break; }
+        } catch { /* sem busca: segue com a playlist */ }
+      }
     }
     const lista = entries.slice(0, 30);
     const fila = [...lista.filter(e => doSabado(e.title)), ...lista.filter(e => !doSabado(e.title)).slice(0, 15)];
