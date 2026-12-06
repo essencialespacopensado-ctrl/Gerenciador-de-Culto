@@ -140,11 +140,20 @@ const { useState, useEffect, useMemo, useRef } = React;
 
 // Versão do app: mude essa string a cada publicação pra ativar o aviso de "atualização
 // disponível" pra quem já tem o app aberto em outro aparelho.
-const APP_VERSION = '2026-12-06.202';
+const APP_VERSION = '2026-12-06.203';
 // Histórico de versões — a mais recente fica PRIMEIRO. A cada publicação, adicione uma entrada
 // nova no topo (não apague as antigas: é esse histórico que aparece no botão "Novidades" 🗂️,
 // pra acompanhar o que mudou em qualquer atualização, não só na mais recente).
 const APP_CHANGELOG_HISTORY = [
+  {
+    version: '2026-12-06.203',
+    date: '06/12/2026',
+    items: [
+      "Bíblia (projeção e ferramentas do celular): a busca agora é AUTOMÁTICA — ao escolher o livro, o capítulo ou o versículo o texto já aparece, sem apertar Buscar.",
+      "Mostra quantos capítulos o livro tem e quantos versículos o capítulo tem.",
+      "Novos botões ◀ Anterior e Próximo ▶ (passam de capítulo e de livro sozinhos) e a opção \"Passar sozinho a cada X segundos\", que projeta o versículo seguinte automaticamente.",
+    ],
+  },
   {
     version: '2026-12-06.202',
     date: '06/12/2026',
@@ -3313,28 +3322,122 @@ const BIBLE_BOOKS = [
   ['1 João','1 john'], ['2 João','2 john'], ['3 João','3 john'], ['Judas','jude'], ['Apocalipse','revelation'],
 ];
 
-// v.202: busca de versículo em português. O bible-api.com parou de aceitar a tradução em português, então usa bolls.life (ARA) e,
-// se falhar, getbible.net (Almeida Atualizada). Aceita "16", "16-18" ou vazio (capítulo inteiro).
-async function gcBuscarBiblia(bookIdx, chapter, verse) {
+// v.202/203: busca de versículo em português. O bible-api.com parou de aceitar a tradução em português, então usa bolls.life (ARA) e,
+// se falhar, getbible.net (Almeida Atualizada). Aceita "16", "16-18" ou vazio (capítulo inteiro). O capítulo inteiro fica em cache
+// (assim já se sabe quantos versículos ele tem e passar pro versículo seguinte é instantâneo).
+const BIBLE_CHAPTERS = [50,40,27,36,34,24,21,4,31,24,22,25,29,36,10,13,10,42,150,31,12,8,66,52,5,48,12,14,3,9,1,4,7,3,3,3,2,14,4,28,16,24,21,28,16,16,13,6,6,4,4,5,3,6,4,3,1,13,5,5,3,5,1,1,1,22];
+const gcBibliaCache = new Map();
+async function gcBibliaCapitulo(bookIdx, chapter) {
   const num = bookIdx + 1, ch = parseInt(chapter, 10);
-  if (!(ch > 0)) throw new Error('sem capítulo');
-  let a = 0, b = 0; const v = String(verse || '').trim();
-  if (v) { const m = /^(\d+)\s*(?:[-–]\s*(\d+))?$/.exec(v); if (!m) throw new Error('versículo inválido'); a = +m[1]; b = m[2] ? +m[2] : a; if (b < a) { const t = a; a = b; b = t; } }
+  if (!(ch > 0) || ch > (BIBLE_CHAPTERS[bookIdx] || 0)) throw new Error('capítulo inexistente');
+  const key = num + ':' + ch;
+  if (gcBibliaCache.has(key)) return gcBibliaCache.get(key);
   const limpa = t => String(t || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-  const pega = (arr) => arr.filter(x => !a || (x.verse >= a && x.verse <= b)).map(x => ({ n: x.verse, t: limpa(x.text) })).filter(x => x.t);
   const tenta = async (url, pick) => {
     try {
       const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 12000);
       const r = await fetch(url, { signal: ctrl.signal }); clearTimeout(tm);
       if (!r.ok) return null;
-      const d = await r.json(); const l = pega(pick(d) || []);
+      const d = await r.json(); const arr = pick(d) || [];
+      const l = arr.map(x => ({ n: Number(x.verse), t: limpa(x.text) })).filter(x => x.n > 0 && x.t);
       return l.length ? l : null;
     } catch (e) { return null; }
   };
   const lista = (await tenta('https://bolls.life/get-text/ARA/' + num + '/' + ch + '/', d => Array.isArray(d) ? d : null))
     || (await tenta('https://api.getbible.net/v2/almeida/' + num + '/' + ch + '.json', d => d && d.verses));
   if (!lista) throw new Error('não encontrado');
-  return { text: lista.length > 1 ? lista.map(x => x.n + ' ' + x.t).join(' ') : lista[0].t };
+  gcBibliaCache.set(key, lista);
+  return lista;
+}
+async function gcBuscarBiblia(bookIdx, chapter, verse) {
+  let a = 0, b = 0; const v = String(verse || '').trim();
+  if (v) { const m = /^(\d+)\s*(?:[-–]\s*(\d+))?$/.exec(v); if (!m) throw new Error('versículo inválido'); a = +m[1]; b = m[2] ? +m[2] : a; if (b < a) { const t = a; a = b; b = t; } }
+  const lista = await gcBibliaCapitulo(bookIdx, chapter);
+  const sel = lista.filter(x => !a || (x.n >= a && x.n <= b));
+  if (!sel.length) throw new Error('não encontrado');
+  return { text: sel.length > 1 ? sel.map(x => x.n + ' ' + x.t).join(' ') : sel[0].t, total: lista.length };
+}
+// Estado + busca automática + navegação (anterior/próximo) da Bíblia — usado na aba de projeção e nas ferramentas do celular.
+function useBibliaNav() {
+  const [bookIdx, setBookIdx] = useState(42); // João
+  const [chapter, setChapter] = useState('3');
+  const [verse, setVerse] = useState('16');
+  const [text, setText] = useState('');
+  const [reference, setReference] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [total, setTotal] = useState(0);
+  const seq = useRef(0), skip = useRef('');
+  const refDe = (b, c, v) => BIBLE_BOOKS[b][0] + ' ' + String(c).trim() + (String(v || '').trim() ? ':' + String(v).trim() : '');
+  const buscar = async (b = bookIdx, c = chapter, v = verse) => {
+    const my = ++seq.current; setBusy(true); setNote('');
+    try {
+      const d = await gcBuscarBiblia(b, c, v);
+      if (my !== seq.current) return null;
+      const out = { text: d.text.trim(), reference: refDe(b, c, v) };
+      setText(out.text); setReference(out.reference); return out;
+    } catch (e) {
+      if (my === seq.current) { const inex = /inexistente/.test(e.message); if (inex) setText(''); setNote(inex ? 'Esse capítulo não existe nesse livro.' : 'Não achei automaticamente — escreva ou cole o texto abaixo.'); setReference(refDe(b, c, v)); }
+      return null;
+    } finally { if (my === seq.current) setBusy(false); }
+  };
+  // busca sozinha ao mudar livro/capítulo/versículo (espera um instante pra não buscar a cada tecla)
+  useEffect(() => {
+    const key = bookIdx + '|' + chapter + '|' + verse;
+    if (skip.current === key) { skip.current = ''; return; }
+    const t = setTimeout(() => { buscar(); }, 450);
+    return () => clearTimeout(t);
+  }, [bookIdx, chapter, verse]);
+  // quantos versículos tem o capítulo escolhido
+  useEffect(() => {
+    let dead = false; setTotal(0);
+    gcBibliaCapitulo(bookIdx, chapter).then(l => { if (!dead) setTotal(l.length); }).catch(() => {});
+    return () => { dead = true; };
+  }, [bookIdx, chapter]);
+  const escolherLivro = (b) => { setBookIdx(b); setChapter('1'); setVerse('1'); };
+  const escolherCapitulo = (c) => { setChapter(c); setVerse('1'); };
+  // dir = +1 (próximo) ou -1 (anterior); passa de capítulo e de livro sozinho. Devolve {text, reference} ou null (fim/início da Bíblia).
+  const mover = async (dir) => {
+    let b = bookIdx, c = parseInt(chapter, 10) || 1; const vs = String(verse || '').trim();
+    const nums = vs.match(/\d+/g) || [];
+    let v = nums.length ? (dir > 0 ? parseInt(nums[nums.length - 1], 10) : parseInt(nums[0], 10)) : 0;
+    const totalDe = async (bb, cc) => { try { return (await gcBibliaCapitulo(bb, cc)).length; } catch (e) { return 0; } };
+    if (dir > 0) {
+      if (v === 0) { if (c < BIBLE_CHAPTERS[b]) c++; else if (b < 65) { b++; c = 1; } else return null; }
+      else { const t = await totalDe(b, c); if (t && v < t) v++; else if (c < BIBLE_CHAPTERS[b]) { c++; v = 1; } else if (b < 65) { b++; c = 1; v = 1; } else return null; }
+    } else {
+      if (v === 0) { if (c > 1) c--; else if (b > 0) { b--; c = BIBLE_CHAPTERS[b]; } else return null; }
+      else if (v > 1) v--;
+      else if (c > 1) { c--; v = await totalDe(b, c) || 1; }
+      else if (b > 0) { b--; c = BIBLE_CHAPTERS[b]; v = await totalDe(b, c) || 1; }
+      else return null;
+    }
+    const vStr = v ? String(v) : '';
+    skip.current = b + '|' + c + '|' + vStr;
+    setBookIdx(b); setChapter(String(c)); setVerse(vStr);
+    return await buscar(b, String(c), vStr);
+  };
+  return { bookIdx, chapter, verse, text, setText, reference, setReference, busy, note, total, buscar, mover, escolherLivro, escolherCapitulo, setVerse };
+}
+// Linha de informação + botões anterior/próximo + "passar sozinho" (usada nas duas telas de Bíblia).
+function BibliaNavBar({ nav, noAr, auto, setAuto, autoSec, setAutoSec, onStep }) {
+  const nCap = BIBLE_CHAPTERS[nav.bookIdx], capN = parseInt(nav.chapter, 10);
+  const btn = { ...btnGhost, padding:'8px 10px', fontSize:'12px', fontWeight:700 };
+  return html`
+    <div style=${{display:'grid', gap:'8px'}}>
+      <div style=${{fontSize:'11px', color:'var(--text-dim)', lineHeight:1.5}}>
+        📚 ${BIBLE_BOOKS[nav.bookIdx][0]} tem <b>${nCap}</b> capítulo${nCap === 1 ? '' : 's'}${capN > 0 && capN <= nCap && nav.total ? html` · o capítulo ${capN} tem <b>${nav.total}</b> versículo${nav.total === 1 ? '' : 's'}` : ''}${capN > nCap ? html` · <span style=${{color:'var(--highlight)'}}>⚠️ esse capítulo não existe</span>` : ''}
+      </div>
+      <div style=${{display:'grid', gridTemplateColumns:'1fr 1fr', gap:'8px'}}>
+        <button type="button" onClick=${() => onStep(-1)} style=${btn}>◀ Anterior</button>
+        <button type="button" onClick=${() => onStep(1)} style=${btn}>Próximo ▶</button>
+      </div>
+      <div style=${{display:'flex', alignItems:'center', gap:'8px', flexWrap:'wrap', fontSize:'11px'}}>
+        <button type="button" onClick=${() => setAuto(a => !a)} style=${{...btn, color: auto ? 'var(--danger)' : '#d97706'}}>${auto ? '⏹ Parar de passar sozinho' : '🔁 Passar sozinho'}</button>
+        <label style=${{display:'flex', alignItems:'center', gap:'4px'}}>a cada <input type="number" min="3" step="1" value=${autoSec} onInput=${e => setAutoSec(e.target.value)} style=${{...inputStyle, width:'56px', padding:'5px', fontSize:'12px', textAlign:'center'}} /> seg.</label>
+        ${auto && html`<span style=${{color:'#d97706', fontWeight:700}}>passando o versículo seguinte e projetando…</span>`}
+      </div>
+    </div>`;
 }
 
 const MEDIA_LIBRARY = [
@@ -5999,55 +6102,60 @@ async function retryFullscreenAllScreens(churchId) {
 // projeta como texto animado por cima do que já estiver na tela (foto/slide/vídeo) — não apaga o que já
 // está projetado. Dá pra configurar o tempo de entrada/saída (fade) e quanto tempo fica na tela.
 function BibliaTool({ churchId, churchLogo }) {
-  const [bookIdx, setBookIdx] = useState(42); // João, o mais comum em pregações
-  const [chapter, setChapter] = useState('3');
-  const [verse, setVerse] = useState('16');
-  const [text, setText] = useState('');
-  const [reference, setReference] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState('');
+  const nav = useBibliaNav();
+  const { bookIdx, chapter, verse, text, setText, reference, setReference } = nav;
+  const searching = nav.busy, searchError = nav.note;
   const [fadeSec, setFadeSec] = useState(0.8);
   const [holdSec, setHoldSec] = useState(8);
   const [holdForever, setHoldForever] = useState(false);
+  const [noAr, setNoAr] = useState(false);
+  const [auto, setAuto] = useState(false);
+  const [autoSec, setAutoSec] = useState(15);
+  const noArTimer = useRef(null);
+  const buscar = () => nav.buscar();
 
-  const buscar = async () => {
-    setSearching(true);
-    setSearchError('');
-    try {
-      const [label, slug] = BIBLE_BOOKS[bookIdx];
-      const ref = chapter.trim() + (verse.trim() ? ':' + verse.trim() : '');
-      if (!chapter.trim()) throw new Error('sem capítulo');
-      // Importante: NÃO usar encodeURIComponent na referência inteira — ela tem ":" (e às vezes "-" pra
-      // intervalo de versículos), e essa API só reconhece a referência com esses caracteres "crus" na URL.
-      // Só o espaço entre as palavras do nome do livro precisa virar %20.
-      const data = await gcBuscarBiblia(bookIdx, chapter, verse);
-      setText(data.text.trim());
-      setReference(label + ' ' + ref);
-    } catch (e) {
-      setSearchError('Não consegui buscar esse automaticamente — sem problema, é só colar ou escrever o texto do versículo aqui embaixo.');
-      const [label] = BIBLE_BOOKS[bookIdx];
-      setReference(label + ' ' + chapter + (verse.trim() ? ':' + verse.trim() : ''));
-    } finally {
-      setSearching(false);
-    }
-  };
-
-  const projetar = () => {
-    if (!text.trim()) { alert('Escreva ou busque o texto do versículo primeiro.'); return; }
+  const projetarTexto = (txt, ref, ficarSempre) => {
+    if (!String(txt || '').trim()) { alert('Escreva ou busque o texto do versículo primeiro.'); return false; }
     try {
       const enabled = loadEnabledScreens(churchId);
-      if (enabled.length === 0) { alert('Nenhuma tela habilitada ainda. Vá na aba "Telas" e habilite pelo menos uma.'); return; }
+      if (enabled.length === 0) { alert('Nenhuma tela habilitada ainda. Vá na aba "Telas" e habilite pelo menos uma.'); return false; }
       const fadeMs = Math.max(100, Math.round((parseFloat(fadeSec) || 0.8) * 1000));
-      const holdMs = holdForever ? 0 : Math.max(500, Math.round((parseFloat(holdSec) || 8) * 1000));
+      const holdMs = (holdForever || ficarSempre) ? 0 : Math.max(500, Math.round((parseFloat(holdSec) || 8) * 1000));
       pickTargetScreens(churchId, 'biblia-overlay', enabled).forEach(scr => {
-        try { sendToScreenObj(scr, 'overlay_texto', { text: text.trim(), reference: reference.trim(), fadeMs, holdMs, logoDataUrl: churchLogo || '' }); } catch (e) { alert('Erro ao projetar: ' + (e && e.message ? e.message : e)); }
+        try { sendToScreenObj(scr, 'overlay_texto', { text: String(txt).trim(), reference: String(ref || '').trim(), fadeMs, holdMs, logoDataUrl: churchLogo || '' }); } catch (e) { alert('Erro ao projetar: ' + (e && e.message ? e.message : e)); }
       });
+      clearTimeout(noArTimer.current); setNoAr(true);
+      if (holdMs > 0) noArTimer.current = setTimeout(() => setNoAr(false), holdMs + fadeMs + 500);
+      return true;
     } catch (e) {
       alert('Erro ao preparar a projeção: ' + (e && e.message ? e.message : e));
+      return false;
     }
   };
+  const projetar = () => { projetarTexto(text, reference, false); };
+  // ◀ / ▶: carrega o versículo vizinho; se já tem versículo na tela (ou está no modo automático), troca o que está projetado.
+  const passoRef = useRef(false);
+  const passo = async (dir, forcaProjetar) => {
+    if (passoRef.current) return;
+    passoRef.current = true;
+    try {
+      const r = await nav.mover(dir);
+      if (!r) { if (forcaProjetar) setAuto(false); return; }
+      if (forcaProjetar || noAr) projetarTexto(r.text, r.reference, !!forcaProjetar || holdForever);
+    } finally { passoRef.current = false; }
+  };
+  const passoLatest = useRef(null); passoLatest.current = passo;
+  const textoLatest = useRef(null); textoLatest.current = () => { if (!noAr && text.trim()) projetarTexto(text, reference, true); };
+  useEffect(() => {
+    if (!auto) return;
+    textoLatest.current();
+    const ms = Math.max(3, parseFloat(autoSec) || 15) * 1000;
+    const iv = setInterval(() => { passoLatest.current(1, true); }, ms);
+    return () => clearInterval(iv);
+  }, [auto, autoSec]);
 
   const tirarDaTela = () => {
+    setAuto(false); setNoAr(false); clearTimeout(noArTimer.current);
     try {
       const enabled = loadEnabledScreens(churchId);
       pickTargetScreens(churchId, 'biblia-overlay', enabled).forEach(scr => {
@@ -6067,12 +6175,13 @@ function BibliaTool({ churchId, churchLogo }) {
       </div>
 
       <div style=${{display:'grid', gridTemplateColumns:'2fr 1fr 1.4fr', gap:'8px'}}>
-        <select value=${bookIdx} onChange=${e=>setBookIdx(Number(e.target.value))} style=${{...inputStyle, fontSize:'12px'}}>
+        <select value=${bookIdx} onChange=${e=>nav.escolherLivro(Number(e.target.value))} style=${{...inputStyle, fontSize:'12px'}}>
           ${BIBLE_BOOKS.map(([label], i) => html`<option key=${i} value=${i}>${label}</option>`)}
         </select>
-        <input value=${chapter} onChange=${e=>setChapter(e.target.value)} placeholder="Cap." style=${{...inputStyle, fontSize:'12px', textAlign:'center'}} />
-        <input value=${verse} onChange=${e=>setVerse(e.target.value)} placeholder="Vers. (16 ou 16-18)" style=${{...inputStyle, fontSize:'12px', textAlign:'center'}} />
+        <input value=${chapter} inputMode="numeric" onInput=${e=>nav.escolherCapitulo(e.target.value)} placeholder="Cap." style=${{...inputStyle, fontSize:'12px', textAlign:'center'}} />
+        <input value=${verse} onInput=${e=>nav.setVerse(e.target.value)} placeholder="Vers. (16 ou 16-18)" style=${{...inputStyle, fontSize:'12px', textAlign:'center'}} />
       </div>
+      <${BibliaNavBar} nav=${nav} noAr=${noAr} auto=${auto} setAuto=${setAuto} autoSec=${autoSec} setAutoSec=${setAutoSec} onStep=${(d) => passo(d, auto)} />
       <button type="button" onClick=${buscar} disabled=${searching} style=${{...btnGhost, padding:'9px', fontWeight:700, color:'#d97706', borderColor:'color-mix(in srgb, #d97706 40%, transparent)', background:'color-mix(in srgb, #d97706 10%, transparent)'}}>${searching ? 'Buscando...' : '🔎 Buscar Texto'}</button>
       ${searchError && html`<div style=${{fontSize:'10.5px', color:'var(--highlight)'}}>${searchError}</div>`}
 
@@ -10197,31 +10306,40 @@ function remoteExecute(churchId, church, cmd, onErr) {
 // v.108: ferramentas pelo celular — Bíblia, cronômetro, relógio e tela vazia. O celular só manda o pedido;
 // quem abre a projeção e mostra na tela é o COMPUTADOR PRINCIPAL (pelas mesmas rotas de conteúdo).
 function PhoneTools({ send }) {
-  const [bookIdx, setBookIdx] = useState(42);
-  const [chapter, setChapter] = useState('3');
-  const [verse, setVerse] = useState('16');
-  const [text, setText] = useState('');
-  const [reference, setReference] = useState('');
-  const [busy, setBusy] = useState(false);
+  const nav = useBibliaNav();
+  const { bookIdx, chapter, verse, text, setText, reference, setReference } = nav;
+  const busy = nav.busy;
   const [note, setNote] = useState('');
+  const bnote = nav.note;
   const [holdSec, setHoldSec] = useState(8);
   const [holdForever, setHoldForever] = useState(false);
+  const [noAr, setNoAr] = useState(false);
+  const [auto, setAuto] = useState(false);
+  const [autoSec, setAutoSec] = useState(15);
   const [minutes, setMinutes] = useState(5);
   const [crTitle, setCrTitle] = useState('');
   const [sentNote, setSentNote] = useState('');
   const flash = (m) => { setSentNote(m); setTimeout(() => setSentNote(''), 2500); };
   const small = { ...btnGhost, padding:'7px 10px', fontSize:'11.5px' };
-  const buscar = async () => {
-    setBusy(true); setNote('');
-    const [label, slug] = BIBLE_BOOKS[bookIdx];
-    const ref = chapter.trim() + (verse.trim() ? ':' + verse.trim() : '');
+  const buscar = () => nav.buscar();
+  const enviarVers = (txt, ref, sempre) => { send('biblia', { text: txt, reference: ref, holdMs: Math.max(1, Number(holdSec) || 8) * 1000, holdForever: holdForever || !!sempre }); setNoAr(true); };
+  const passoRef = useRef(false);
+  const passo = async (dir, forca) => {
+    if (passoRef.current) return; passoRef.current = true;
     try {
-      if (!chapter.trim()) throw new Error('sem capítulo');
-      const data = await gcBuscarBiblia(bookIdx, chapter, verse);
-      setText(data.text.trim()); setReference(label + ' ' + ref);
-    } catch (e) { setNote('Não achei automaticamente — escreva ou cole o texto abaixo.'); setReference(label + ' ' + ref); }
-    setBusy(false);
+      const r = await nav.mover(dir);
+      if (!r) { if (forca) setAuto(false); return; }
+      if (forca || noAr) enviarVers(r.text, r.reference, !!forca);
+    } finally { passoRef.current = false; }
   };
+  const passoLatest = useRef(null); passoLatest.current = passo;
+  const inicioLatest = useRef(null); inicioLatest.current = () => { if (!noAr && text.trim()) enviarVers(text, reference, true); };
+  useEffect(() => {
+    if (!auto) return;
+    inicioLatest.current();
+    const iv = setInterval(() => { passoLatest.current(1, true); }, Math.max(3, parseFloat(autoSec) || 15) * 1000);
+    return () => clearInterval(iv);
+  }, [auto, autoSec]);
   return html`
     <details open style=${{display:'grid', gap:'10px', padding:'10px', borderRadius:'12px', border:'1px solid var(--border-soft)'}}>
       <summary style=${{fontWeight:800, fontSize:'12px', cursor:'pointer'}}>🛠️ Ferramentas na projeção — Bíblia, cronômetro, relógio (aparecem no computador principal)</summary>
@@ -10229,12 +10347,13 @@ function PhoneTools({ send }) {
       <div style=${{display:'grid', gap:'6px'}}>
         <div style=${{fontSize:'11px', fontWeight:800, color:'#d97706'}}>📖 Bíblia</div>
         <div style=${{display:'grid', gridTemplateColumns:'2fr 1fr 1.4fr', gap:'6px'}}>
-          <select value=${bookIdx} onChange=${e=>setBookIdx(Number(e.target.value))} style=${{...inputStyle, fontSize:'12px'}}>${BIBLE_BOOKS.map(([label], i) => html`<option key=${i} value=${i}>${label}</option>`)}</select>
-          <input value=${chapter} onInput=${e=>setChapter(e.target.value)} placeholder="Cap." style=${{...inputStyle, fontSize:'12px', textAlign:'center'}} />
-          <input value=${verse} onInput=${e=>setVerse(e.target.value)} placeholder="Vers." style=${{...inputStyle, fontSize:'12px', textAlign:'center'}} />
+          <select value=${bookIdx} onChange=${e=>nav.escolherLivro(Number(e.target.value))} style=${{...inputStyle, fontSize:'12px'}}>${BIBLE_BOOKS.map(([label], i) => html`<option key=${i} value=${i}>${label}</option>`)}</select>
+          <input value=${chapter} inputMode="numeric" onInput=${e=>nav.escolherCapitulo(e.target.value)} placeholder="Cap." style=${{...inputStyle, fontSize:'12px', textAlign:'center'}} />
+          <input value=${verse} onInput=${e=>nav.setVerse(e.target.value)} placeholder="Vers." style=${{...inputStyle, fontSize:'12px', textAlign:'center'}} />
         </div>
+        <${BibliaNavBar} nav=${nav} noAr=${noAr} auto=${auto} setAuto=${setAuto} autoSec=${autoSec} setAutoSec=${setAutoSec} onStep=${(d) => passo(d, auto)} />
         <button type="button" onClick=${buscar} disabled=${busy} style=${small}>${busy ? 'Buscando…' : '🔎 Buscar texto'}</button>
-        ${note && html`<div style=${{fontSize:'10.5px', color:'var(--highlight)'}}>${note}</div>`}
+        ${(note || bnote) && html`<div style=${{fontSize:'10.5px', color:'var(--highlight)'}}>${note || bnote}</div>`}
         <textarea value=${text} onInput=${e=>setText(e.target.value)} rows="3" placeholder="Texto do versículo" style=${{...inputStyle, fontSize:'12px', fontFamily:'inherit'}}></textarea>
         <input value=${reference} onInput=${e=>setReference(e.target.value)} placeholder="Referência (ex: João 3:16)" style=${{...inputStyle, fontSize:'12px'}} />
         <div style=${{display:'flex', gap:'8px', alignItems:'center', flexWrap:'wrap', fontSize:'11px'}}>
@@ -10242,8 +10361,8 @@ function PhoneTools({ send }) {
           <label><input type="checkbox" checked=${holdForever} onChange=${e=>setHoldForever(e.target.checked)} /> até tirar</label>
         </div>
         <div style=${{display:'flex', gap:'6px'}}>
-          <button type="button" onClick=${()=>{ if (!text.trim()) { setNote('Busque ou escreva o versículo primeiro.'); return; } send('biblia', { text, reference, holdMs: Math.max(1, Number(holdSec) || 8) * 1000, holdForever }); flash('Versículo enviado ao computador'); }} style=${{...btnPrimary, width:'auto', padding:'8px 14px', fontSize:'12px'}}>📖 Projetar</button>
-          <button type="button" onClick=${()=>{ send('biblia_off'); flash('Versículo retirado'); }} style=${small}>Tirar da tela</button>
+          <button type="button" onClick=${()=>{ if (!text.trim()) { setNote('Busque ou escreva o versículo primeiro.'); return; } send('biblia', { text, reference, holdMs: Math.max(1, Number(holdSec) || 8) * 1000, holdForever }); setNoAr(true); flash('Versículo enviado ao computador'); }} style=${{...btnPrimary, width:'auto', padding:'8px 14px', fontSize:'12px'}}>📖 Projetar</button>
+          <button type="button" onClick=${()=>{ setAuto(false); setNoAr(false); send('biblia_off'); flash('Versículo retirado'); }} style=${small}>Tirar da tela</button>
         </div>
       </div>
       <div style=${{display:'grid', gap:'6px'}}>
