@@ -140,11 +140,18 @@ const { useState, useEffect, useMemo, useRef } = React;
 
 // Versão do app: mude essa string a cada publicação pra ativar o aviso de "atualização
 // disponível" pra quem já tem o app aberto em outro aparelho.
-const APP_VERSION = '2026-12-06.200';
+const APP_VERSION = '2026-12-06.201';
 // Histórico de versões — a mais recente fica PRIMEIRO. A cada publicação, adicione uma entrada
 // nova no topo (não apague as antigas: é esse histórico que aparece no botão "Novidades" 🗂️,
 // pra acompanhar o que mudou em qualquer atualização, não só na mais recente).
 const APP_CHANGELOG_HISTORY = [
+  {
+    version: '2026-12-06.201',
+    date: '06/12/2026',
+    items: [
+      "Projeção: apertar Esc UMA vez na janela de projeção tira ela da tela cheia (antes era preciso segurar o Esc, e ela voltava sozinha). Ela fica fora da tela cheia até você clicar na janela de projeção, apertar outra tecla nela ou projetar algo de novo pelo botão Projetor.",
+    ],
+  },
   {
     version: '2026-12-06.200',
     date: '06/12/2026',
@@ -5481,6 +5488,7 @@ function projectionShellHtml(openerActive) {
       + 'var cronoInterval=null,cronoItem=null;'
       + 'function tryFullscreen(){'
         + 'try{'
+          + 'if(window.__gcFsOff)return;'
           + 'if(document.fullscreenElement||document.webkitFullscreenElement)return;'
           + 'var de=document.documentElement;var rf=de.requestFullscreen||de.webkitRequestFullscreen||de.mozRequestFullScreen||de.msRequestFullscreen;'
           + 'if(rf){var pr=rf.call(de);if(pr&&pr.catch)pr.catch(function(){});}'
@@ -5681,16 +5689,21 @@ function projectionShellHtml(openerActive) {
         + 'tryFullscreen();'
       + '});'
       + 'tryFullscreen();'
-      + 'document.addEventListener("click",function(){tryFullscreen();gcSoundOn();});'
-      // v.146: qualquer toque/tecla na janela já pede a tela cheia de volta; ao entrar na tela cheia, trava o Esc
-      // (segurar o Esc é o jeito de sair); e a janela só fecha sozinha quando o app que a abriu foi FECHADO.
-      + 'document.addEventListener("keydown",function(e){if(e&&e.key==="Escape")return;tryFullscreen();gcSoundOn();var h=document.getElementById("gc-prep");if(h)try{h.remove();}catch(x){}});'
-      + 'document.addEventListener("pointerdown",function(){tryFullscreen();gcSoundOn();});'
-      + 'document.addEventListener("touchstart",function(){tryFullscreen();},{passive:true});'
-      + 'function gcFsChange(){try{if(document.fullscreenElement||document.webkitFullscreenElement){window.__gcWasFs=true;if(navigator.keyboard&&navigator.keyboard.lock)navigator.keyboard.lock(["Escape"]).catch(function(){});}else{if(window.__gcWasFs){setTimeout(tryFullscreen,50);}var b=document.getElementById("fs-fallback");if(b)b.style.display="";}}catch(e){}}'
+      // v.201 (pedido do Paulo): apertar Esc UMA vez tira a projeção da tela cheia, e ela fica fora até alguém
+      // clicar/tocar na janela de projeção, apertar outra tecla nela ou projetar algo de novo pelo app.
+      // __gcFsOff = "o operador saiu da tela cheia de propósito": os pedidos automáticos respeitam isso.
+      + 'function gcFsWant(){window.__gcFsOff=false;tryFullscreen();}'
+      + 'function gcFsLeave(){window.__gcFsOff=true;try{var x=document.exitFullscreen||document.webkitExitFullscreen;if(x&&(document.fullscreenElement||document.webkitFullscreenElement)){var p=x.call(document);if(p&&p.catch)p.catch(function(){});}}catch(e){}}'
+      + 'document.addEventListener("click",function(){gcFsWant();gcSoundOn();});'
+      // v.146: qualquer toque/tecla na janela já pede a tela cheia de volta; a janela só fecha sozinha quando o app
+      // que a abriu foi FECHADO. (v.201: o Esc não fica mais travado — uma apertada sai da tela cheia.)
+      + 'document.addEventListener("keydown",function(e){if(e&&e.key==="Escape"){gcFsLeave();return;}gcFsWant();gcSoundOn();var h=document.getElementById("gc-prep");if(h)try{h.remove();}catch(x){}});'
+      + 'document.addEventListener("pointerdown",function(){gcFsWant();gcSoundOn();});'
+      + 'document.addEventListener("touchstart",function(){gcFsWant();},{passive:true});'
+      + 'function gcFsChange(){try{if(document.fullscreenElement||document.webkitFullscreenElement){window.__gcWasFs=true;window.__gcFsOff=false;try{if(navigator.keyboard&&navigator.keyboard.unlock)navigator.keyboard.unlock();}catch(k){}}else{if(window.__gcWasFs){window.__gcFsOff=true;}var b=document.getElementById("fs-fallback");if(b)b.style.display="";}}catch(e){}}'
       + 'document.addEventListener("fullscreenchange",gcFsChange);document.addEventListener("webkitfullscreenchange",gcFsChange);'
       + 'var gcOpenerSeen=false;setInterval(function(){try{if(window.opener){if(!window.opener.closed){gcOpenerSeen=true;}else if(gcOpenerSeen){window.close();}}}catch(e){}},2000);'
-      + 'document.addEventListener("touchend",tryFullscreen);'
+      + 'document.addEventListener("touchend",gcFsWant);'
     + '})();<\/scr'+'ipt>'
     + '</body></html>';
 }
