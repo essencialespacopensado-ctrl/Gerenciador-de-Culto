@@ -140,11 +140,18 @@ const { useState, useEffect, useMemo, useRef } = React;
 
 // Versão do app: mude essa string a cada publicação pra ativar o aviso de "atualização
 // disponível" pra quem já tem o app aberto em outro aparelho.
-const APP_VERSION = '2026-12-06.201';
+const APP_VERSION = '2026-12-06.202';
 // Histórico de versões — a mais recente fica PRIMEIRO. A cada publicação, adicione uma entrada
 // nova no topo (não apague as antigas: é esse histórico que aparece no botão "Novidades" 🗂️,
 // pra acompanhar o que mudou em qualquer atualização, não só na mais recente).
 const APP_CHANGELOG_HISTORY = [
+  {
+    version: '2026-12-06.202',
+    date: '06/12/2026',
+    items: [
+      "Busca dos textos bíblicos voltou a funcionar: o site que o app usava parou de entregar a Bíblia em português. Agora busca em outro serviço (Almeida ARA), com um segundo como reserva. Funciona com versículo (3:16), intervalo (3:16-18) ou capítulo inteiro.",
+    ],
+  },
   {
     version: '2026-12-06.201',
     date: '06/12/2026',
@@ -3306,6 +3313,30 @@ const BIBLE_BOOKS = [
   ['1 João','1 john'], ['2 João','2 john'], ['3 João','3 john'], ['Judas','jude'], ['Apocalipse','revelation'],
 ];
 
+// v.202: busca de versículo em português. O bible-api.com parou de aceitar a tradução em português, então usa bolls.life (ARA) e,
+// se falhar, getbible.net (Almeida Atualizada). Aceita "16", "16-18" ou vazio (capítulo inteiro).
+async function gcBuscarBiblia(bookIdx, chapter, verse) {
+  const num = bookIdx + 1, ch = parseInt(chapter, 10);
+  if (!(ch > 0)) throw new Error('sem capítulo');
+  let a = 0, b = 0; const v = String(verse || '').trim();
+  if (v) { const m = /^(\d+)\s*(?:[-–]\s*(\d+))?$/.exec(v); if (!m) throw new Error('versículo inválido'); a = +m[1]; b = m[2] ? +m[2] : a; if (b < a) { const t = a; a = b; b = t; } }
+  const limpa = t => String(t || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  const pega = (arr) => arr.filter(x => !a || (x.verse >= a && x.verse <= b)).map(x => ({ n: x.verse, t: limpa(x.text) })).filter(x => x.t);
+  const tenta = async (url, pick) => {
+    try {
+      const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 12000);
+      const r = await fetch(url, { signal: ctrl.signal }); clearTimeout(tm);
+      if (!r.ok) return null;
+      const d = await r.json(); const l = pega(pick(d) || []);
+      return l.length ? l : null;
+    } catch (e) { return null; }
+  };
+  const lista = (await tenta('https://bolls.life/get-text/ARA/' + num + '/' + ch + '/', d => Array.isArray(d) ? d : null))
+    || (await tenta('https://api.getbible.net/v2/almeida/' + num + '/' + ch + '.json', d => d && d.verses));
+  if (!lista) throw new Error('não encontrado');
+  return { text: lista.length > 1 ? lista.map(x => x.n + ' ' + x.t).join(' ') : lista[0].t };
+}
+
 const MEDIA_LIBRARY = [
   { title:'10 Mil Razões (Bendize, ó Minh\'Alma)', query:'10 mil razoes playback congregacional adventista' },
   { title:'Quão Grande é o Meu Deus', query:'quao grande e o meu deus playback adventista' },
@@ -5989,12 +6020,9 @@ function BibliaTool({ churchId, churchLogo }) {
       // Importante: NÃO usar encodeURIComponent na referência inteira — ela tem ":" (e às vezes "-" pra
       // intervalo de versículos), e essa API só reconhece a referência com esses caracteres "crus" na URL.
       // Só o espaço entre as palavras do nome do livro precisa virar %20.
-      const url = 'https://bible-api.com/' + slug.split(' ').join('%20') + '%20' + ref + '?translation=almeida';
-      const res = await fetch(url);
-      const data = await res.json();
-      if (!res.ok || !data.text) throw new Error(data.error || 'não encontrado');
+      const data = await gcBuscarBiblia(bookIdx, chapter, verse);
       setText(data.text.trim());
-      setReference(data.reference || (label + ' ' + ref));
+      setReference(label + ' ' + ref);
     } catch (e) {
       setSearchError('Não consegui buscar esse automaticamente — sem problema, é só colar ou escrever o texto do versículo aqui embaixo.');
       const [label] = BIBLE_BOOKS[bookIdx];
@@ -10189,10 +10217,8 @@ function PhoneTools({ send }) {
     const ref = chapter.trim() + (verse.trim() ? ':' + verse.trim() : '');
     try {
       if (!chapter.trim()) throw new Error('sem capítulo');
-      const res = await fetch('https://bible-api.com/' + slug.split(' ').join('%20') + '%20' + ref + '?translation=almeida');
-      const data = await res.json();
-      if (!res.ok || !data.text) throw new Error('não encontrado');
-      setText(data.text.trim()); setReference(data.reference || (label + ' ' + ref));
+      const data = await gcBuscarBiblia(bookIdx, chapter, verse);
+      setText(data.text.trim()); setReference(label + ' ' + ref);
     } catch (e) { setNote('Não achei automaticamente — escreva ou cole o texto abaixo.'); setReference(label + ' ' + ref); }
     setBusy(false);
   };
