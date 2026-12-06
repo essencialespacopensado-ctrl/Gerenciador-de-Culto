@@ -140,11 +140,20 @@ const { useState, useEffect, useMemo, useRef } = React;
 
 // Versão do app: mude essa string a cada publicação pra ativar o aviso de "atualização
 // disponível" pra quem já tem o app aberto em outro aparelho.
-const APP_VERSION = '2026-11-29.197';
+const APP_VERSION = '2026-12-06.198';
 // Histórico de versões — a mais recente fica PRIMEIRO. A cada publicação, adicione uma entrada
 // nova no topo (não apague as antigas: é esse histórico que aparece no botão "Novidades" 🗂️,
 // pra acompanhar o que mudou em qualquer atualização, não só na mais recente).
 const APP_CHANGELOG_HISTORY = [
+  {
+    version: '2026-12-06.198',
+    date: '06/12/2026',
+    items: [
+      "Nova aba 📅 Agenda (grupo Culto): cadastre as datas e eventos da igreja (evento, data, até quando, hora, departamento, local e observações). Tudo pode ser editado ou apagado depois, fica salvo na nuvem e aparece na hora em todos os aparelhos logados na igreja.",
+      "Agenda com filtro por departamento (Jovens, Desbravadores, Escola Sabatina, Música etc.), por mês e por busca. A lista de departamentos é editável: dá pra adicionar, renomear e remover.",
+      "Notificações da Agenda: cada pessoa liga no próprio aparelho (botão \"🔔 Ativar notificações\") e escolhe de quais departamentos quer ser avisada. O app avisa quando alguém cria, muda ou apaga um evento e lembra na véspera e no dia. Funciona com o app aberto ou em segundo plano.",
+    ],
+  },
   {
     version: '2026-11-29.197',
     date: '29/11/2026',
@@ -3692,6 +3701,7 @@ const NAV_ITEMS = [
   { tab:'telas', icon:'📺', label:'Telas', group:'Culto', c1:'#8b5cf6', c2:'#6d28d9' },
   { tab:'mensagem', icon:'🎤', label:'Mensagem', group:'Culto', c1:'#9333ea', c2:'#6d28d9' },
   { tab:'chat', icon:'💬', label:'Chat', group:'Culto', c1:'#db2777', c2:'#9d174d' },
+  { tab:'agenda', icon:'📅', label:'Agenda', group:'Culto', c1:'#0891b2', c2:'#155e75' },
   { tab:'busca', icon:'🔎', label:'Busca geral', group:'Músicas', c1:'#0284c7', c2:'#075985' },
   { tab:'musicas', icon:'🎶', label:'Músicas', group:'Músicas', c1:'#2563eb', c2:'#1e3a8a' },
   { tab:'buscas', icon:'🔎', label:'Buscas', group:'Organização', c1:'#0f766e', c2:'#134e4a' },
@@ -10717,6 +10727,374 @@ function ChatView({ churchId, church }) {
   `;
 }
 
+// ===== Agenda (v.198) — eventos e datas da igreja, com filtro por departamento e notificações =====
+// Cada evento é um campo separado no documento da igreja (agenda.<id>), igual ao Chat: salvar ou
+// apagar um evento nunca reescreve os outros, então dois aparelhos editando juntos não se atropelam.
+const AGENDA_DEPS_DEFAULT = ['Geral', 'Associação', 'Distrito', 'Ancionato', 'Diaconato', 'Escola Sabatina', 'Ministério Pessoal', 'Jovens (JA)', 'Desbravadores', 'Aventureiros', 'Ministério da Mulher', 'Ministério da Criança', 'Ministério da Família', 'Música', 'Sonoplastia / Mídia', 'Comunicação', 'Mordomia', 'Saúde', 'ASA', 'Educação', 'Publicações'];
+const AGENDA_MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const AGENDA_DIAS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+const AGENDA_CORES = ['#22d3ee', '#a3e635', '#f472b6', '#fbbf24', '#60a5fa', '#34d399', '#c084fc', '#fb923c', '#f87171', '#2dd4bf', '#e879f9', '#facc15'];
+function agendaDepList(data) { return (data && Array.isArray(data.agendaDeps) && data.agendaDeps.length) ? data.agendaDeps : AGENDA_DEPS_DEFAULT; }
+function agendaDepColor(dep) { let h = 0; const s = String(dep || ''); for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return AGENDA_CORES[h % AGENDA_CORES.length]; }
+function agendaList(ag) {
+  return Object.keys(ag || {}).map(id => ({ id, ...(ag[id] || {}) })).filter(e => e && e.t && /^\d{4}-\d{2}-\d{2}$/.test(e.d || ''))
+    .sort((a, b) => (a.d + ' ' + (a.h || '')).localeCompare(b.d + ' ' + (b.h || '')));
+}
+function agendaYmd(dt) { const p = n => String(n).padStart(2, '0'); return dt.getFullYear() + '-' + p(dt.getMonth() + 1) + '-' + p(dt.getDate()); }
+function agendaToday() { return agendaYmd(new Date()); }
+function agendaTomorrow() { const d = new Date(); d.setDate(d.getDate() + 1); return agendaYmd(d); }
+function agendaParse(ymd) { const [y, m, d] = String(ymd).split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1); }
+function agendaFmt(ymd) { const d = agendaParse(ymd); const p = n => String(n).padStart(2, '0'); return AGENDA_DIAS[d.getDay()] + ', ' + p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear(); }
+function agendaEnd(e) { return (e.de && e.de > e.d) ? e.de : e.d; }
+function agendaWhen(e) { return agendaFmt(e.d) + (e.de && e.de > e.d ? ' até ' + agendaFmt(e.de) : '') + (e.h ? ' às ' + e.h : ''); }
+const agendaPrefKey = (churchId) => 'gc_agenda_pref_' + churchId;
+const agendaSeenKey = (churchId) => 'gc_agenda_seen_' + churchId;
+const agendaRemKey = (churchId) => 'gc_agenda_rem_' + churchId;
+// Preferência DESTE aparelho: notificações ligadas e de quais departamentos (null = todos).
+function agendaLoadPref(churchId) { try { const r = JSON.parse(localStorage.getItem(agendaPrefKey(churchId)) || 'null'); if (r && typeof r === 'object') return { on: !!r.on, deps: Array.isArray(r.deps) ? r.deps : null }; } catch (e) {} return { on: false, deps: null }; }
+function agendaSavePref(churchId, pref) { try { localStorage.setItem(agendaPrefKey(churchId), JSON.stringify(pref)); } catch (e) {} try { window.dispatchEvent(new Event('gc-agenda-pref')); } catch (e) {} }
+function agendaWants(pref, e) { return !pref.deps || pref.deps.indexOf(e.dep || 'Geral') >= 0; }
+function agendaUnread(churchId, ag) {
+  if (!ag) return 0;
+  let seen = 0; try { seen = Number(localStorage.getItem(agendaSeenKey(churchId)) || 0); } catch (e) {}
+  const me = remoteDeviceId();
+  return agendaList(ag).filter(e => (e.ts || 0) > seen && e.dv !== me && agendaEnd(e) >= agendaToday()).length;
+}
+function agendaNotifState() { try { if (!('Notification' in window)) return 'unsupported'; return Notification.permission; } catch (e) { return 'unsupported'; } }
+// Notificação do sistema (barra do celular / canto do Windows). Passa pelo service worker porque no
+// Android o "new Notification()" direto não funciona. Só dispara com a permissão já concedida.
+async function agendaNotify(title, body, tag) {
+  try {
+    if (agendaNotifState() !== 'granted') return false;
+    const opts = { body, tag: tag || 'gc-agenda', icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', data: { tab: 'agenda' } };
+    let reg = null;
+    try { reg = navigator.serviceWorker ? await navigator.serviceWorker.getRegistration() : null; } catch (e) {}
+    if (reg && reg.showNotification) { await reg.showNotification(title, opts); return true; }
+    const n = new Notification(title, opts);
+    n.onclick = () => { try { window.focus(); window.dispatchEvent(new CustomEvent('gc-remote-nav', { detail: { tab: 'agenda' } })); n.close(); } catch (e) {} };
+    return true;
+  } catch (e) { return false; }
+}
+// Vigia da Agenda: fica ligado enquanto o app estiver aberto (em qualquer aba, inclusive em segundo
+// plano). Avisa (1) quando OUTRO aparelho cria, muda ou apaga um evento e (2) na véspera e no dia.
+// Devolve os avisos pra mostrar dentro do app (aparecem mesmo sem a permissão do sistema).
+function useAgendaWatcher(church, data) {
+  const churchId = church.id;
+  const [toasts, setToasts] = useState([]);
+  const known = useRef(null);
+  const [prefRev, setPrefRev] = useState(0);
+  useEffect(() => { const f = () => setPrefRev(n => n + 1); window.addEventListener('gc-agenda-pref', f); return () => window.removeEventListener('gc-agenda-pref', f); }, []);
+  const push = (title, body, tag) => {
+    const tid = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    setToasts(l => l.concat([{ id: tid, title, body }]).slice(-4));
+    setTimeout(() => setToasts(l => l.filter(t => t.id !== tid)), 20000); // some sozinho, pra não ficar em cima dos botões
+    if (agendaLoadPref(churchId).on) agendaNotify(title, body, tag);
+  };
+  const ag = data && data.agenda;
+  // (1) mudanças feitas em outros aparelhos, em tempo real
+  useEffect(() => {
+    if (!data) return; // ainda não chegou nada da nuvem: não dá pra saber o que é novo
+    const list = agendaList(ag);
+    const map = {}; list.forEach(e => { map[e.id] = e; });
+    if (!known.current) { known.current = map; return; }
+    const prev = known.current; known.current = map;
+    const me = remoteDeviceId(); const pref = agendaLoadPref(churchId); const today = agendaToday();
+    list.forEach(e => {
+      const old = prev[e.id];
+      if (old && (old.ts || 0) === (e.ts || 0)) return;
+      if (e.dv === me || !agendaWants(pref, e) || agendaEnd(e) < today) return;
+      push((old ? '✏️ Evento alterado: ' : '📅 Novo evento: ') + e.t, agendaWhen(e) + ' · ' + (e.dep || 'Geral') + (e.l ? ' · ' + e.l : ''), 'gc-agenda-' + e.id);
+    });
+    Object.keys(prev).forEach(id => {
+      if (map[id]) return; const e = prev[id];
+      if (!agendaWants(pref, e) || agendaEnd(e) < today) return;
+      if (window.__gcAgendaMine && window.__gcAgendaMine[id]) return; // fui eu que apaguei
+      push('🗑️ Evento removido: ' + e.t, agendaWhen(e) + ' · ' + (e.dep || 'Geral'), 'gc-agenda-' + id);
+    });
+  }, [ag]);
+  // (2) lembretes: na véspera e no dia do evento — uma vez por aparelho
+  useEffect(() => {
+    if (!data) return;
+    const run = () => {
+      const pref = agendaLoadPref(churchId); const today = agendaToday(); const tomorrow = agendaTomorrow();
+      let fired = {}; try { fired = JSON.parse(localStorage.getItem(agendaRemKey(churchId)) || '{}') || {}; } catch (e) {}
+      let changed = false;
+      Object.keys(fired).forEach(k => { if ((k.split('|')[1] || '') < today) { delete fired[k]; changed = true; } }); // limpa os que já passaram
+      agendaList(ag).forEach(e => {
+        if (e.r === 0 || !agendaWants(pref, e)) return;
+        const kind = e.d === today ? 'hoje' : (e.d === tomorrow ? 'amanha' : '');
+        if (!kind) return;
+        const k = e.id + '|' + e.d + '|' + kind;
+        if (fired[k]) return;
+        fired[k] = 1; changed = true;
+        push((kind === 'hoje' ? '🔔 HOJE: ' : '⏰ AMANHÃ: ') + e.t, agendaWhen(e) + ' · ' + (e.dep || 'Geral') + (e.l ? ' · ' + e.l : ''), 'gc-agenda-rem-' + k);
+      });
+      if (changed) { try { localStorage.setItem(agendaRemKey(churchId), JSON.stringify(fired)); } catch (e) {} }
+    };
+    run();
+    const t = setInterval(run, 5 * 60 * 1000);
+    const f = () => { if (!document.hidden) run(); };
+    document.addEventListener('visibilitychange', f);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', f); };
+  }, [ag, prefRev, !!data]);
+  const dismiss = (id) => setToasts(l => l.filter(t => t.id !== id));
+  return { toasts, dismiss };
+}
+function AgendaToasts({ toasts, dismiss, onOpen }) {
+  if (!toasts || !toasts.length) return null;
+  return html`<div style=${{position:'fixed', top:'10px', left:0, right:0, zIndex:99990, display:'flex', flexDirection:'column', alignItems:'center', gap:'8px', pointerEvents:'none', padding:'0 10px', boxSizing:'border-box'}}>
+    ${toasts.map(t => html`<div key=${t.id} style=${{display:'flex', gap:'10px', alignItems:'flex-start', padding:'11px 12px', borderRadius:'14px', background:'#020617', border:'1px solid #22d3ee', boxShadow:'0 10px 30px rgba(0,0,0,0.6)', width:'100%', maxWidth:'460px', boxSizing:'border-box', pointerEvents:'auto'}}>
+      <div onClick=${() => { onOpen(); dismiss(t.id); }} style=${{flex:1, cursor:'pointer', minWidth:0}}>
+        <div style=${{fontSize:'13px', fontWeight:800, color:'#22d3ee', wordBreak:'break-word'}}>${t.title}</div>
+        <div style=${{fontSize:'11.5px', color:'var(--text-mid)', marginTop:'2px', wordBreak:'break-word'}}>${t.body}</div>
+        <div style=${{fontSize:'10px', color:'var(--text-dim)', marginTop:'3px'}}>Toque para abrir a Agenda</div>
+      </div>
+      <button type="button" onClick=${() => dismiss(t.id)} title="Fechar aviso" style=${{...btnGhost, padding:'4px 9px', fontSize:'12px'}}>✕</button>
+    </div>`)}
+  </div>`;
+}
+function AgendaView({ churchId, church }) {
+  const isMobile = useIsMobile();
+  const docId = church && (church.fbDocId || church.docId);
+  const data = useChurchDoc(docId);
+  const devId = remoteDeviceId();
+  const events = useMemo(() => agendaList(data && data.agenda), [data && data.agenda]);
+  const deps = agendaDepList(data);
+  const today = agendaToday();
+  const [dep, setDep] = useState('');            // filtro por departamento ('' = todos)
+  const [period, setPeriod] = useState('next');  // 'next' = próximos · 'all' = todos · 'AAAA-MM' = um mês
+  const [q, setQ] = useState('');
+  const [editing, setEditing] = useState(null);  // null · 'new' · id do evento
+  const blank = () => ({ t: '', d: '', de: '', h: '', dep: dep || deps[0] || 'Geral', l: '', o: '', r: 1 });
+  const [form, setForm] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [delAsk, setDelAsk] = useState('');
+  const [pref, setPref] = useState(() => agendaLoadPref(churchId));
+  const [perm, setPerm] = useState(agendaNotifState);
+  const [showDeps, setShowDeps] = useState(false);
+  const [newDep, setNewDep] = useState('');
+  const [renaming, setRenaming] = useState(null); // { from, to }
+  const [testMsg, setTestMsg] = useState('');
+  const formRef = useRef(null);
+  // Abrir a aba = marcar as novidades como vistas (zera o selo do menu).
+  useEffect(() => {
+    const last = events.reduce((m, e) => Math.max(m, e.ts || 0), 0);
+    try { const seen = Number(localStorage.getItem(agendaSeenKey(churchId)) || 0); if (last > seen) localStorage.setItem(agendaSeenKey(churchId), String(last)); } catch (e) {}
+  }, [events]);
+  const w = (fields) => fbUpdateChurchFields(docId, fields);
+  const savePref = (p) => { setPref(p); agendaSavePref(churchId, p); };
+  const enableNotif = async () => {
+    setTestMsg('');
+    let p = agendaNotifState();
+    if (p === 'unsupported') { setTestMsg('Este navegador não tem notificações do sistema. Os avisos continuam aparecendo dentro do app.'); savePref({ ...pref, on: true }); return; }
+    if (p !== 'granted') { try { p = await Notification.requestPermission(); } catch (e) { p = agendaNotifState(); } }
+    setPerm(p);
+    if (p === 'granted') { savePref({ ...pref, on: true }); agendaNotify('🔔 Notificações da Agenda ligadas', 'Este aparelho vai avisar dos eventos de ' + church.name + '.', 'gc-agenda-on'); }
+    else { savePref({ ...pref, on: true }); setTestMsg('O navegador bloqueou as notificações deste site. Libere no cadeado 🔒 ao lado do endereço (Notificações → Permitir). Enquanto isso, os avisos aparecem só dentro do app.'); }
+  };
+  const testNotif = async () => { const ok = await agendaNotify('🔔 Teste da Agenda', 'Se você está vendo isto, as notificações funcionam neste aparelho.', 'gc-agenda-test'); setTestMsg(ok ? 'Notificação de teste enviada — veja a barra de notificações.' : 'Não consegui mostrar a notificação do sistema neste aparelho.'); };
+  const toggleNotifDep = (d) => {
+    const cur = pref.deps ? pref.deps.slice() : deps.slice();
+    const i = cur.indexOf(d); if (i >= 0) cur.splice(i, 1); else cur.push(d);
+    savePref({ ...pref, deps: cur.length >= deps.length && deps.every(x => cur.indexOf(x) >= 0) ? null : cur });
+  };
+  const startNew = () => { setForm(blank()); setEditing('new'); setErr(''); setTimeout(() => { try { formRef.current && formRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {} }, 60); };
+  const startEdit = (e) => { setForm({ t: e.t || '', d: e.d || '', de: e.de || '', h: e.h || '', dep: e.dep || 'Geral', l: e.l || '', o: e.o || '', r: e.r === 0 ? 0 : 1 }); setEditing(e.id); setErr(''); setDelAsk(''); };
+  const save = async () => {
+    const t = (form.t || '').trim().slice(0, 140);
+    if (!t) { setErr('Escreva o nome do evento.'); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(form.d || '')) { setErr('Escolha a data do evento.'); return; }
+    if (!docId) { setErr('Sem conexão com o banco compartilhado — a Agenda precisa de internet e da igreja sincronizada.'); return; }
+    const ts = Date.now();
+    const id = editing === 'new' ? ts.toString(36) + '-' + devId.slice(-4) + Math.random().toString(36).slice(2, 5) : editing;
+    const ev = { t, d: form.d, dep: form.dep || 'Geral', r: form.r === 0 ? 0 : 1, ts, dv: devId };
+    if (form.de && form.de > form.d) ev.de = form.de;
+    if (form.h) ev.h = form.h;
+    if ((form.l || '').trim()) ev.l = form.l.trim().slice(0, 120);
+    if ((form.o || '').trim()) ev.o = form.o.trim().slice(0, 600);
+    const by = gcChatDefaultName(churchId, data); if (by) ev.by = String(by).slice(0, 40);
+    setBusy(true); setErr('');
+    const ok = await w({ ['agenda.' + id]: ev });
+    setBusy(false);
+    if (!ok) { setErr('Não consegui salvar. Verifique a internet e tente de novo — nada foi perdido, o formulário continua aberto.'); return; }
+    try { localStorage.setItem(agendaSeenKey(churchId), String(ts)); } catch (e) {}
+    setEditing(null);
+  };
+  const remove = async (id) => {
+    const h = window.__fb && window.__fb.helpers;
+    if (!h || !h.deleteField || !docId) { setErr('Sem conexão com o banco compartilhado.'); return; }
+    window.__gcAgendaMine = window.__gcAgendaMine || {}; window.__gcAgendaMine[id] = 1;
+    setBusy(true);
+    const ok = await w({ ['agenda.' + id]: h.deleteField() });
+    setBusy(false); setDelAsk('');
+    if (!ok) { delete window.__gcAgendaMine[id]; setErr('Não consegui apagar. Verifique a internet e tente de novo.'); return; }
+    if (editing === id) setEditing(null);
+  };
+  // Departamentos (lista editável da igreja). Apagar um departamento NÃO apaga os eventos dele.
+  const addDep = async () => {
+    const n = newDep.trim().slice(0, 40); if (!n) return;
+    if (deps.some(d => d.toLowerCase() === n.toLowerCase())) { setNewDep(''); return; }
+    if (await w({ agendaDeps: deps.concat([n]) })) setNewDep(''); else setErr('Não consegui salvar o departamento.');
+  };
+  const delDep = async (d) => { if (!(await w({ agendaDeps: deps.filter(x => x !== d) }))) setErr('Não consegui remover o departamento.'); else if (dep === d) setDep(''); };
+  const renameDep = async () => {
+    if (!renaming) return; const to = (renaming.to || '').trim().slice(0, 40); const from = renaming.from;
+    if (!to || to === from) { setRenaming(null); return; }
+    const fields = { agendaDeps: deps.map(x => x === from ? to : x) };
+    events.forEach(e => { if ((e.dep || 'Geral') === from) fields['agenda.' + e.id + '.dep'] = to; }); // os eventos acompanham o novo nome
+    if (await w(fields)) { if (dep === from) setDep(to); setRenaming(null); } else setErr('Não consegui renomear o departamento.');
+  };
+  const allDeps = useMemo(() => { const l = deps.slice(); events.forEach(e => { const d = e.dep || 'Geral'; if (l.indexOf(d) < 0) l.push(d); }); return l; }, [deps, events]);
+  const months = useMemo(() => { const s = {}; events.forEach(e => { s[e.d.slice(0, 7)] = 1; }); return Object.keys(s).sort(); }, [events]);
+  const ql = q.trim().toLowerCase();
+  const inPeriod = (e) => period === 'all' ? true : (period === 'next' ? agendaEnd(e) >= today : (e.d.slice(0, 7) === period || (e.de && e.de.slice(0, 7) >= period && e.d.slice(0, 7) <= period)));
+  const byPeriod = events.filter(inPeriod).filter(e => !ql || (e.t + ' ' + (e.l || '') + ' ' + (e.o || '') + ' ' + (e.dep || '')).toLowerCase().indexOf(ql) >= 0);
+  const shown = byPeriod.filter(e => !dep || (e.dep || 'Geral') === dep);
+  const depCount = (d) => byPeriod.filter(e => (e.dep || 'Geral') === d).length;
+  const groups = []; shown.forEach(e => { const k = e.d.slice(0, 7); let g = groups[groups.length - 1]; if (!g || g.k !== k) { g = { k, list: [] }; groups.push(g); } g.list.push(e); });
+  const chip = (active, color) => ({ padding:'6px 11px', borderRadius:'999px', fontSize:'11.5px', fontWeight:800, cursor:'pointer', border:'1px solid ' + (active ? color : 'var(--border-soft)'), background: active ? color : 'transparent', color: active ? '#020617' : 'var(--text-mid)', whiteSpace:'nowrap' });
+  const lbl = { fontSize:'10.5px', fontWeight:800, color:'var(--text-dim)', textTransform:'uppercase', letterSpacing:'0.05em' };
+  const notifOn = pref.on;
+  const formBox = () => html`
+    <div ref=${formRef} class="glass" style=${{padding:'14px', borderRadius:'16px', display:'grid', gap:'10px', border:'1px solid #22d3ee'}}>
+      <div style=${{fontWeight:800, fontSize:'13.5px', color:'#22d3ee'}}>${editing === 'new' ? '➕ Novo evento' : '✏️ Editar evento'}</div>
+      <div style=${{display:'grid', gap:'4px'}}><span style=${lbl}>Evento</span>
+        <input data-agenda="titulo" value=${form.t} onInput=${e => setForm({ ...form, t: e.target.value })} placeholder="Ex.: Semana de Oração Jovem" maxlength="140" style=${{...inputStyle, width:'100%', boxSizing:'border-box'}} /></div>
+      <div style=${{display:'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : '1fr 1fr 1fr', gap:'10px'}}>
+        <div style=${{display:'grid', gap:'4px'}}><span style=${lbl}>Data</span>
+          <input data-agenda="data" type="date" value=${form.d} onInput=${e => setForm({ ...form, d: e.target.value })} style=${{...inputStyle, width:'100%', boxSizing:'border-box'}} /></div>
+        <div style=${{display:'grid', gap:'4px'}}><span style=${lbl}>Até (opcional)</span>
+          <input data-agenda="ate" type="date" value=${form.de} min=${form.d || undefined} onInput=${e => setForm({ ...form, de: e.target.value })} style=${{...inputStyle, width:'100%', boxSizing:'border-box'}} /></div>
+        <div style=${{display:'grid', gap:'4px'}}><span style=${lbl}>Hora (opcional)</span>
+          <input data-agenda="hora" type="time" value=${form.h} onInput=${e => setForm({ ...form, h: e.target.value })} style=${{...inputStyle, width:'100%', boxSizing:'border-box'}} /></div>
+      </div>
+      <div style=${{display:'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap:'10px'}}>
+        <div style=${{display:'grid', gap:'4px'}}><span style=${lbl}>Departamento</span>
+          <select data-agenda="dep" value=${form.dep} onChange=${e => setForm({ ...form, dep: e.target.value })} style=${{...inputStyle, width:'100%', boxSizing:'border-box'}}>
+            ${(allDeps.indexOf(form.dep) < 0 ? allDeps.concat([form.dep]) : allDeps).map(d => html`<option key=${d} value=${d}>${d}</option>`)}
+          </select></div>
+        <div style=${{display:'grid', gap:'4px'}}><span style=${lbl}>Local (opcional)</span>
+          <input data-agenda="local" value=${form.l} onInput=${e => setForm({ ...form, l: e.target.value })} placeholder="Ex.: Igreja Central" maxlength="120" style=${{...inputStyle, width:'100%', boxSizing:'border-box'}} /></div>
+      </div>
+      <div style=${{display:'grid', gap:'4px'}}><span style=${lbl}>Observações (opcional)</span>
+        <textarea data-agenda="obs" value=${form.o} onInput=${e => setForm({ ...form, o: e.target.value })} rows="2" maxlength="600" style=${{...inputStyle, width:'100%', boxSizing:'border-box', fontFamily:'inherit', resize:'vertical'}}></textarea></div>
+      <label style=${{display:'flex', gap:'8px', alignItems:'center', fontSize:'12px', color:'var(--text-mid)', cursor:'pointer'}}>
+        <input type="checkbox" checked=${form.r !== 0} onChange=${e => setForm({ ...form, r: e.target.checked ? 1 : 0 })} />
+        🔔 Lembrar todo mundo na véspera e no dia
+      </label>
+      ${err && html`<div style=${{fontSize:'11.5px', color:'var(--danger)'}}>⚠️ ${err}</div>`}
+      <div style=${{display:'flex', gap:'8px', flexWrap:'wrap'}}>
+        <button data-agenda="salvar" type="button" onClick=${save} disabled=${busy} style=${{...btnPrimary, width:'auto', background:'#22d3ee', color:'#020617', opacity: busy ? 0.6 : 1}}>${busy ? 'Salvando…' : '💾 Salvar evento'}</button>
+        <button type="button" onClick=${() => { setEditing(null); setErr(''); }} style=${btnGhost}>Cancelar</button>
+      </div>
+    </div>`;
+  const card = (e) => {
+    const d = agendaParse(e.d); const color = agendaDepColor(e.dep || 'Geral'); const past = agendaEnd(e) < today; const isToday = e.d <= today && agendaEnd(e) >= today;
+    if (editing === e.id) return html`<div key=${e.id}>${formBox()}</div>`;
+    return html`<div key=${e.id} data-agenda-ev=${e.id} class="glass" style=${{display:'flex', gap:'12px', padding:'11px 12px', borderRadius:'14px', borderLeft:'4px solid ' + color, opacity: past ? 0.55 : 1, alignItems:'flex-start'}}>
+      <div style=${{minWidth:'46px', textAlign:'center', padding:'5px 4px', borderRadius:'10px', background: isToday ? '#a3e635' : 'rgba(148,163,184,0.12)', color: isToday ? '#020617' : 'var(--text-hi)'}}>
+        <div style=${{fontSize:'19px', fontWeight:800, lineHeight:1}}>${String(d.getDate()).padStart(2, '0')}</div>
+        <div style=${{fontSize:'10px', fontWeight:800, textTransform:'uppercase', marginTop:'2px'}}>${isToday ? 'hoje' : AGENDA_DIAS[d.getDay()]}</div>
+      </div>
+      <div style=${{flex:1, minWidth:0, display:'grid', gap:'4px'}}>
+        <div style=${{fontSize:'14px', fontWeight:800, color:'var(--text-hi)', wordBreak:'break-word'}}>${e.t}</div>
+        <div style=${{display:'flex', gap:'6px 10px', flexWrap:'wrap', alignItems:'center', fontSize:'11.5px', color:'var(--text-mid)'}}>
+          <span style=${{padding:'2px 8px', borderRadius:'999px', border:'1px solid ' + color, color, fontWeight:800, fontSize:'10.5px'}}>${e.dep || 'Geral'}</span>
+          ${e.h && html`<span>🕐 ${e.h}</span>`}
+          ${e.de && e.de > e.d && html`<span>📆 até ${agendaFmt(e.de)}</span>`}
+          ${e.l && html`<span>📍 ${e.l}</span>`}
+          ${e.r === 0 && html`<span title="Sem lembrete automático">🔕</span>`}
+        </div>
+        ${e.o && html`<div style=${{fontSize:'12px', color:'var(--text-mid)', whiteSpace:'pre-wrap', wordBreak:'break-word'}}>${e.o}</div>`}
+        ${delAsk === e.id && html`<div style=${{display:'flex', gap:'8px', alignItems:'center', flexWrap:'wrap', fontSize:'12px', color:'var(--danger)', fontWeight:700}}>Apagar este evento para todos?
+          <button data-agenda="apagar-sim" type="button" onClick=${() => remove(e.id)} disabled=${busy} style=${{...btnGhost, padding:'5px 12px', fontSize:'11.5px', background:'#ef4444', color:'#fff'}}>Sim, apagar</button>
+          <button type="button" onClick=${() => setDelAsk('')} style=${{...btnGhost, padding:'5px 12px', fontSize:'11.5px'}}>Não</button></div>`}
+      </div>
+      <div style=${{display:'flex', gap:'6px', flexDirection: isMobile ? 'column' : 'row'}}>
+        <button data-agenda="editar" type="button" onClick=${() => startEdit(e)} title="Editar evento" style=${{...btnGhost, padding:'7px 10px', fontSize:'12px'}}>✏️</button>
+        <button data-agenda="apagar" type="button" onClick=${() => setDelAsk(delAsk === e.id ? '' : e.id)} title="Apagar evento" style=${{...btnGhost, padding:'7px 10px', fontSize:'12px'}}>🗑️</button>
+      </div>
+    </div>`;
+  };
+  return html`
+    <div style=${{padding: isMobile ? '12px 12px 135px' : '20px', display:'grid', gap:'12px', maxWidth:'860px', margin:'0 auto'}}>
+      <div class="glass fade-up" style=${{padding:'14px', borderRadius:'16px', display:'grid', gap:'10px', borderTop:'3px solid #22d3ee'}}>
+        <div style=${{display:'flex', alignItems:'center', justifyContent:'space-between', gap:'10px', flexWrap:'wrap'}}>
+          <div>
+            <div style=${{fontWeight:800, fontSize:'15px'}}>📅 Agenda da ${church.name}</div>
+            <div style=${{fontSize:'10.5px', color:'var(--text-dim)'}}>Datas e eventos da igreja. Tudo fica na nuvem e aparece na hora em todos os aparelhos logados nesta igreja.</div>
+          </div>
+          <button data-agenda="novo" type="button" onClick=${startNew} style=${{...btnPrimary, width:'auto', background:'#22d3ee', color:'#020617'}}>➕ Novo evento</button>
+        </div>
+        ${!docId && html`<div style=${{fontSize:'12px', color:'var(--danger)'}}>Sem conexão com o banco compartilhado — a Agenda precisa de internet e da igreja sincronizada.</div>`}
+        <div style=${{display:'grid', gap:'8px', padding:'10px 12px', borderRadius:'12px', border:'1px solid ' + (notifOn ? '#a3e635' : 'var(--border-soft)'), background:'rgba(2,6,23,0.35)'}}>
+          <div style=${{display:'flex', gap:'8px', alignItems:'center', justifyContent:'space-between', flexWrap:'wrap'}}>
+            <div style=${{fontSize:'12.5px', fontWeight:800, color: notifOn ? '#a3e635' : 'var(--text-hi)'}}>${notifOn ? (perm === 'granted' ? '🔔 Notificações ligadas neste aparelho' : '🔔 Avisos ligados (só dentro do app)') : '🔕 Notificações desligadas neste aparelho'}</div>
+            <div style=${{display:'flex', gap:'6px', flexWrap:'wrap'}}>
+              ${(!notifOn || perm !== 'granted') && html`<button data-agenda="notif-on" type="button" onClick=${enableNotif} style=${{...btnPrimary, width:'auto', padding:'8px 13px', fontSize:'12px', background:'#a3e635', color:'#020617'}}>🔔 Ativar notificações</button>`}
+              ${notifOn && perm === 'granted' && html`<button type="button" onClick=${testNotif} style=${{...btnGhost, padding:'8px 12px', fontSize:'11.5px'}}>Testar</button>`}
+              ${notifOn && html`<button type="button" onClick=${() => savePref({ ...pref, on: false })} style=${{...btnGhost, padding:'8px 12px', fontSize:'11.5px'}}>Desativar</button>`}
+            </div>
+          </div>
+          <div style=${{fontSize:'10.5px', color:'var(--text-dim)'}}>Avisa quando alguém cria, muda ou apaga um evento, e lembra na véspera e no dia. Cada pessoa liga no próprio aparelho. Funciona com o app aberto ou em segundo plano.</div>
+          ${notifOn && html`<div style=${{display:'grid', gap:'6px'}}>
+            <span style=${lbl}>Avisar este aparelho sobre:</span>
+            <div style=${{display:'flex', gap:'6px', flexWrap:'wrap'}}>
+              <button type="button" onClick=${() => savePref({ ...pref, deps: null })} style=${chip(!pref.deps, '#a3e635')}>Todos</button>
+              ${allDeps.map(d => html`<button key=${d} type="button" onClick=${() => toggleNotifDep(d)} style=${chip(!!pref.deps && pref.deps.indexOf(d) >= 0, agendaDepColor(d))}>${d}</button>`)}
+            </div>
+          </div>`}
+          ${testMsg && html`<div style=${{fontSize:'11.5px', color:'var(--highlight)'}}>${testMsg}</div>`}
+        </div>
+      </div>
+      ${editing === 'new' && formBox()}
+      <div class="glass" style=${{padding:'12px 14px', borderRadius:'16px', display:'grid', gap:'10px'}}>
+        <div style=${{display:'flex', gap:'8px', flexWrap:'wrap', alignItems:'center'}}>
+          <select data-agenda="periodo" value=${period} onChange=${e => setPeriod(e.target.value)} style=${{...inputStyle, fontSize:'12.5px', padding:'9px 10px'}}>
+            <option value="next">Próximos eventos</option>
+            <option value="all">Todos (inclui passados)</option>
+            ${months.map(m => html`<option key=${m} value=${m}>${AGENDA_MESES[Number(m.slice(5, 7)) - 1]} de ${m.slice(0, 4)}</option>`)}
+          </select>
+          <input data-agenda="busca" value=${q} onInput=${e => setQ(e.target.value)} placeholder="🔎 Procurar evento…" style=${{...inputStyle, flex:1, minWidth:'150px', fontSize:'12.5px', padding:'9px 10px'}} />
+        </div>
+        <div style=${{display:'grid', gap:'6px'}}>
+          <div style=${{display:'flex', justifyContent:'space-between', alignItems:'center', gap:'8px'}}>
+            <span style=${lbl}>Filtrar por departamento</span>
+            <button data-agenda="deps" type="button" onClick=${() => setShowDeps(s => !s)} style=${{...btnGhost, padding:'5px 10px', fontSize:'11px'}}>⚙️ ${showDeps ? 'Fechar' : 'Editar departamentos'}</button>
+          </div>
+          <div style=${{display:'flex', gap:'6px', flexWrap: isMobile ? 'nowrap' : 'wrap', overflowX: isMobile ? 'auto' : 'visible', paddingBottom: isMobile ? '4px' : 0}}>
+            <button data-agenda-dep="" type="button" onClick=${() => setDep('')} style=${chip(!dep, '#22d3ee')}>Todos (${byPeriod.length})</button>
+            ${allDeps.map(d => html`<button key=${d} data-agenda-dep=${d} type="button" onClick=${() => setDep(dep === d ? '' : d)} style=${chip(dep === d, agendaDepColor(d))}>${d}${depCount(d) ? ' (' + depCount(d) + ')' : ''}</button>`)}
+          </div>
+        </div>
+        ${showDeps && html`<div style=${{display:'grid', gap:'8px', padding:'10px', borderRadius:'12px', border:'1px solid var(--border-soft)'}}>
+          <div style=${{fontSize:'11px', color:'var(--text-dim)'}}>Lista de departamentos desta igreja. Renomear leva os eventos junto; remover um departamento não apaga os eventos dele.</div>
+          ${deps.map(d => html`<div key=${d} style=${{display:'flex', gap:'6px', alignItems:'center'}}>
+            ${renaming && renaming.from === d
+              ? html`<input value=${renaming.to} onInput=${e => setRenaming({ from: d, to: e.target.value })} maxlength="40" style=${{...inputStyle, flex:1, fontSize:'12.5px', padding:'7px 9px'}} />
+                  <button type="button" onClick=${renameDep} style=${{...btnGhost, padding:'6px 10px', fontSize:'11.5px', background:'#a3e635', color:'#020617'}}>Salvar</button>
+                  <button type="button" onClick=${() => setRenaming(null)} style=${{...btnGhost, padding:'6px 10px', fontSize:'11.5px'}}>Cancelar</button>`
+              : html`<span style=${{flex:1, fontSize:'12.5px', color:'var(--text-hi)', fontWeight:700}}><span style=${{display:'inline-block', width:'9px', height:'9px', borderRadius:'50%', background:agendaDepColor(d), marginRight:'7px'}}></span>${d}</span>
+                  <button type="button" onClick=${() => setRenaming({ from: d, to: d })} title="Renomear" style=${{...btnGhost, padding:'6px 10px', fontSize:'11.5px'}}>✏️</button>
+                  <button type="button" onClick=${() => delDep(d)} title="Remover da lista" style=${{...btnGhost, padding:'6px 10px', fontSize:'11.5px'}}>🗑️</button>`}
+          </div>`)}
+          <div style=${{display:'flex', gap:'6px'}}>
+            <input data-agenda="novo-dep" value=${newDep} onInput=${e => setNewDep(e.target.value)} onKeyDown=${e => { if (e.key === 'Enter') addDep(); }} placeholder="Novo departamento" maxlength="40" style=${{...inputStyle, flex:1, fontSize:'12.5px', padding:'8px 10px'}} />
+            <button data-agenda="add-dep" type="button" onClick=${addDep} style=${{...btnGhost, padding:'8px 12px', fontSize:'12px', background:'#22d3ee', color:'#020617'}}>➕ Adicionar</button>
+          </div>
+        </div>`}
+      </div>
+      ${err && editing === null && html`<div style=${{fontSize:'11.5px', color:'var(--danger)'}}>⚠️ ${err}</div>`}
+      ${shown.length === 0 ? html`<div class="glass" style=${{padding:'26px 14px', borderRadius:'16px', textAlign:'center', fontSize:'12.5px', color:'var(--text-dim)'}}>${events.length === 0 ? 'Nenhum evento cadastrado ainda. Toque em "➕ Novo evento" para começar a montar a agenda.' : 'Nenhum evento com esse filtro.'}</div>`
+        : groups.map(g => html`<div key=${g.k} style=${{display:'grid', gap:'8px'}}>
+            <div style=${{fontSize:'12px', fontWeight:800, color:'#22d3ee', textTransform:'uppercase', letterSpacing:'0.06em', padding:'4px 2px 0'}}>${AGENDA_MESES[Number(g.k.slice(5, 7)) - 1]} ${g.k.slice(0, 4)} · ${g.list.length}</div>
+            ${g.list.map(card)}
+          </div>`)}
+    </div>
+  `;
+}
+
 // Console flutuante (canto direito), visível em qualquer aba: botões da projeção + mixer com faders
 // verticais, mudo e barra de sinal (pedido do Paulo, 23/10). Monta na primeira abertura e depois fica
 // montado (só escondido), então a música de fundo não corta ao fechar o painel nem ao trocar de aba.
@@ -13598,8 +13976,15 @@ function ConfiguracoesView({ church, onUpdateChurch }) {
 }
 
 function ChurchDashboard({ church, onLogout, onUpdateChurch }) {
-  const [tab, setTab] = useState('liturgia');
+  const [tab, setTab] = useState(() => { try { return /[?&]tab=agenda(&|$)/.test(location.search) ? 'agenda' : 'liturgia'; } catch (e) { return 'liturgia'; } });
   const [kvRev, setKvRev] = useState(0);
+  // v.198: tocar numa notificação da Agenda traz o app pra frente já na aba Agenda.
+  useEffect(() => {
+    if (!navigator.serviceWorker) return;
+    const f = (e) => { if (e && e.data && e.data.gcTab) setTab(e.data.gcTab); };
+    navigator.serviceWorker.addEventListener('message', f);
+    return () => navigator.serviceWorker.removeEventListener('message', f);
+  }, []);
   window.__gcCurTab = tab;
   // v.124: ao trocar de aba principal volta pro topo — senão o cabeçalho fixo cobria o começo da aba nova.
   useEffect(() => { try { window.scrollTo(0, 0); } catch (e) {} }, [tab]);
@@ -13710,10 +14095,14 @@ function ChurchDashboard({ church, onLogout, onUpdateChurch }) {
     });
   }, [chatDoc && chatDoc.chat]);
   const chatUnread = useMemo(() => gcChatUnread(church.id, chatDoc && chatDoc.chat), [chatDoc && chatDoc.chat, tab]);
+  // v.198: Agenda — vigia de eventos (avisos/lembretes) e selo de novidades no menu.
+  const agendaWatch = useAgendaWatcher(church, chatDoc);
+  const agendaNew = useMemo(() => agendaUnread(church.id, chatDoc && chatDoc.agenda), [chatDoc && chatDoc.agenda, tab]);
   return html`
     <div>
       <${RadioTopBar} church=${church} />
-      <${ChurchHeader} church=${church} tab=${tab} setTab=${setTab} onLogout=${onLogout} badges=${{ chat: chatUnread }} />
+      <${ChurchHeader} church=${church} tab=${tab} setTab=${setTab} onLogout=${onLogout} badges=${{ chat: chatUnread, agenda: agendaNew }} />
+      <${AgendaToasts} toasts=${agendaWatch.toasts} dismiss=${agendaWatch.dismiss} onOpen=${() => setTab('agenda')} />
       ${tab === 'presenca' ? html`<${PresencaView} key=${"presenca" + kvRev} churchId=${church.id} church=${church} onUpdateChurch=${onUpdateChurch} />` : ''}
       ${tab === 'liturgia' ? html`<${LiturgiaView} key="lit" churchId=${church.id} churchName=${church.name} church=${church} onUpdateChurch=${onUpdateChurch} mensagemItems=${mensagemItems} mensagemCurrent=${mensagemCurrent} setMensagemCurrent=${setMensagemCurrent} />` : ''}
       ${tab === 'musicas' ? html`<${MusicasView} key=${"musicas" + kvRev} churchId=${church.id} church=${church} onUpdateChurch=${onUpdateChurch} />` : ''}
@@ -13723,6 +14112,7 @@ function ChurchDashboard({ church, onLogout, onUpdateChurch }) {
       ${tab === 'busca' ? html`<${BuscaGeralView} key=${"busca" + kvRev} />` : ''}
       ${tab === 'buscas' ? html`<${BuscasSemanaisView} key=${"buscas" + kvRev} churchId=${church.id} />` : ''}
       ${tab === 'chat' ? html`<${ChatView} key="chat" churchId=${church.id} church=${church} />` : ''}
+      ${tab === 'agenda' ? html`<${AgendaView} key="agenda" churchId=${church.id} church=${church} />` : ''}
       ${tab === 'ferramentas' ? html`<${FerramentasView} key=${"ferramentas" + kvRev} churchName=${church.name} churchId=${church.id} churchLogo=${church.logoDataUrl || ''} />` : ''}
       ${tab === 'sugestoes' ? html`<${SugestoesView} key="sugestoes" church=${church} />` : ''}
       ${tab === 'config' ? html`<${ConfiguracoesView} key=${"config" + kvRev} church=${church} onUpdateChurch=${onUpdateChurch} />` : ''}
