@@ -140,11 +140,18 @@ const { useState, useEffect, useMemo, useRef } = React;
 
 // Versão do app: mude essa string a cada publicação pra ativar o aviso de "atualização
 // disponível" pra quem já tem o app aberto em outro aparelho.
-const APP_VERSION = '2026-12-06.198';
+const APP_VERSION = '2026-12-06.199';
 // Histórico de versões — a mais recente fica PRIMEIRO. A cada publicação, adicione uma entrada
 // nova no topo (não apague as antigas: é esse histórico que aparece no botão "Novidades" 🗂️,
 // pra acompanhar o que mudou em qualquer atualização, não só na mais recente).
 const APP_CHANGELOG_HISTORY = [
+  {
+    version: '2026-12-06.199',
+    date: '06/12/2026',
+    items: [
+      "Agenda: agora já vem com as datas oficiais de 2027 carregadas em todas as igrejas (calendário mundial da Associação Geral e Divisão Sul-Americana): Campori de Barretos, 10 Dias de Oração, Semana Santa, Dia Mundial do Jovem Adventista, Impacto Esperança, Quebrando o Silêncio, Dia Mundial dos Desbravadores, Semana de Oração e outras. Cada uma aparece com o selo \"📌 calendário oficial\" e pode ser editada ou apagada pela igreja.",
+    ],
+  },
   {
     version: '2026-12-06.198',
     date: '06/12/2026',
@@ -10736,7 +10743,46 @@ const AGENDA_DIAS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 const AGENDA_CORES = ['#22d3ee', '#a3e635', '#f472b6', '#fbbf24', '#60a5fa', '#34d399', '#c084fc', '#fb923c', '#f87171', '#2dd4bf', '#e879f9', '#facc15'];
 function agendaDepList(data) { return (data && Array.isArray(data.agendaDeps) && data.agendaDeps.length) ? data.agendaDeps : AGENDA_DEPS_DEFAULT; }
 function agendaDepColor(dep) { let h = 0; const s = String(dep || ''); for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return AGENDA_CORES[h % AGENDA_CORES.length]; }
-function agendaList(ag) {
+// v.199: datas oficiais de 2027 já carregadas em TODAS as igrejas (calendário mundial da Associação Geral
+// e Divisão Sul-Americana). Não ficam gravadas no banco: vêm daqui. Quando uma igreja edita uma delas, a
+// versão editada é salva em agenda.<id> e passa a valer; quando apaga, fica só uma marca {x:1} que a esconde.
+const AGENDA_BASE = {
+  'b27_dia_oracao_1': {"t": "Dia de Oração e Jejum (trimestral)", "d": "2027-01-02", "dep": "Geral", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_campori_alfa': {"t": "VI Campori Sul-Americano de Desbravadores — edição Alfa", "d": "2027-01-05", "dep": "Desbravadores", "o": "Fonte: Divisão Sul-Americana.", "de": "2027-01-10", "l": "Parque do Peão, Barretos-SP"},
+  'b27_dez_dias': {"t": "10 Dias de Oração", "d": "2027-01-06", "dep": "Geral", "o": "Fonte: calendário mundial 2027 da Associação Geral.", "de": "2027-01-16"},
+  'b27_campori_omega': {"t": "VI Campori Sul-Americano de Desbravadores — edição Ômega", "d": "2027-01-12", "dep": "Desbravadores", "o": "Fonte: Divisão Sul-Americana.", "de": "2027-01-17", "l": "Parque do Peão, Barretos-SP"},
+  'b27_lib_religiosa': {"t": "Dia da Liberdade Religiosa", "d": "2027-01-16", "dep": "Geral", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_semana_lar': {"t": "Semana do Lar e do Casamento Cristão", "d": "2027-02-13", "dep": "Ministério da Família", "o": "Fonte: calendário mundial 2027 da Associação Geral.", "de": "2027-02-20"},
+  'b27_oracao_mulher': {"t": "Dia Internacional de Oração da Mulher", "d": "2027-03-06", "dep": "Ministério da Mulher", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_dia_jovem': {"t": "Dia Mundial do Jovem Adventista", "d": "2027-03-20", "dep": "Jovens (JA)", "o": "Fonte: Divisão Sul-Americana."},
+  'b27_semana_santa': {"t": "Semana Santa", "d": "2027-03-20", "dep": "Ministério Pessoal", "o": "Fonte: Divisão Sul-Americana.", "de": "2027-03-27"},
+  'b27_dia_oracao_2': {"t": "Dia de Oração e Jejum (trimestral)", "d": "2027-04-03", "dep": "Geral", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_amigos_esperanca': {"t": "Dia dos Amigos da Esperança (Dia do Visitante)", "d": "2027-04-10", "dep": "Ministério Pessoal", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_dia_aventureiro': {"t": "Dia Mundial do Aventureiro", "d": "2027-05-15", "dep": "Aventureiros", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_criancas_risco': {"t": "Dia Mundial de Oração pelas Crianças em Risco", "d": "2027-05-22", "dep": "Ministério da Criança", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_dia_oracao_3': {"t": "Dia de Oração e Jejum (trimestral)", "d": "2027-07-03", "dep": "Geral", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_sabado_crianca': {"t": "Sábado da Criança", "d": "2027-07-24", "dep": "Ministério da Criança", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_dia_educacao': {"t": "Dia da Educação Adventista", "d": "2027-08-21", "dep": "Educação", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_quebrando_silencio': {"t": "Quebrando o Silêncio (enditnow)", "d": "2027-08-28", "dep": "Ministério da Mulher", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_onevoice_colheita': {"t": "OneVoice27 — Colheita e integração", "d": "2027-09-01", "dep": "Geral", "o": "Mês da celebração do OneVoice27 — Missão para Todos. Fonte: Divisão Sul-Americana.", "de": "2027-09-30"},
+  'b27_semana_familia': {"t": "Semana de Oração da Família", "d": "2027-09-05", "dep": "Ministério da Família", "o": "Fonte: calendário mundial 2027 da Associação Geral.", "de": "2027-09-11"},
+  'b27_impacto_esperanca': {"t": "Impacto Esperança", "d": "2027-09-11", "dep": "Ministério Pessoal", "o": "Fonte: Divisão Sul-Americana."},
+  'b27_dia_desbravador': {"t": "Dia Mundial dos Desbravadores", "d": "2027-09-18", "dep": "Desbravadores", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_dia_oracao_4': {"t": "Dia de Oração e Jejum (trimestral)", "d": "2027-10-02", "dep": "Geral", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_esp_profecia': {"t": "Espírito de Profecia e Herança Adventista", "d": "2027-10-16", "dep": "Publicações", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_sabado_criacao': {"t": "Sábado da Criação", "d": "2027-10-23", "dep": "Geral", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+  'b27_semana_oracao': {"t": "Semana de Oração (mundial)", "d": "2027-11-06", "dep": "Geral", "o": "Fonte: calendário mundial 2027 da Associação Geral.", "de": "2027-11-13"},
+  'b27_semana_mordomia': {"t": "Semana de Reavivamento da Mordomia", "d": "2027-11-27", "dep": "Mordomia", "o": "Fonte: calendário mundial 2027 da Associação Geral.", "de": "2027-12-04"},
+  'b27_sabado_mordomia': {"t": "Sábado Anual da Mordomia", "d": "2027-12-04", "dep": "Mordomia", "o": "Fonte: calendário mundial 2027 da Associação Geral."},
+};
+function agendaMerge(ag) {
+  const out = {};
+  Object.keys(AGENDA_BASE).forEach(id => { out[id] = { ...AGENDA_BASE[id], r: 1, ts: 0, dv: 'base', base: 1 }; });
+  Object.keys(ag || {}).forEach(id => { out[id] = ag[id]; });
+  return out;
+}
+function agendaList(agRaw) {
+  const ag = agendaMerge(agRaw);
   return Object.keys(ag || {}).map(id => ({ id, ...(ag[id] || {}) })).filter(e => e && e.t && /^\d{4}-\d{2}-\d{2}$/.test(e.d || ''))
     .sort((a, b) => (a.d + ' ' + (a.h || '')).localeCompare(b.d + ' ' + (b.h || '')));
 }
@@ -10926,7 +10972,7 @@ function AgendaView({ churchId, church }) {
     if (!h || !h.deleteField || !docId) { setErr('Sem conexão com o banco compartilhado.'); return; }
     window.__gcAgendaMine = window.__gcAgendaMine || {}; window.__gcAgendaMine[id] = 1;
     setBusy(true);
-    const ok = await w({ ['agenda.' + id]: h.deleteField() });
+    const ok = await w({ ['agenda.' + id]: AGENDA_BASE[id] ? { x: 1, ts: Date.now(), dv: devId } : h.deleteField() });
     setBusy(false); setDelAsk('');
     if (!ok) { delete window.__gcAgendaMine[id]; setErr('Não consegui apagar. Verifique a internet e tente de novo.'); return; }
     if (editing === id) setEditing(null);
@@ -10942,7 +10988,7 @@ function AgendaView({ churchId, church }) {
     if (!renaming) return; const to = (renaming.to || '').trim().slice(0, 40); const from = renaming.from;
     if (!to || to === from) { setRenaming(null); return; }
     const fields = { agendaDeps: deps.map(x => x === from ? to : x) };
-    events.forEach(e => { if ((e.dep || 'Geral') === from) fields['agenda.' + e.id + '.dep'] = to; }); // os eventos acompanham o novo nome
+    events.forEach(e => { if ((e.dep || 'Geral') !== from) return; if (e.base) { const c = { ...e, dep: to }; delete c.id; delete c.base; fields['agenda.' + e.id] = c; } else fields['agenda.' + e.id + '.dep'] = to; }); // os eventos acompanham o novo nome
     if (await w(fields)) { if (dep === from) setDep(to); setRenaming(null); } else setErr('Não consegui renomear o departamento.');
   };
   const allDeps = useMemo(() => { const l = deps.slice(); events.forEach(e => { const d = e.dep || 'Geral'; if (l.indexOf(d) < 0) l.push(d); }); return l; }, [deps, events]);
@@ -11004,6 +11050,7 @@ function AgendaView({ churchId, church }) {
           ${e.h && html`<span>🕐 ${e.h}</span>`}
           ${e.de && e.de > e.d && html`<span>📆 até ${agendaFmt(e.de)}</span>`}
           ${e.l && html`<span>📍 ${e.l}</span>`}
+          ${e.base && html`<span title="Data do calendário oficial (pode editar ou apagar)" style=${{fontSize:'10.5px', color:'var(--text-dim)', fontWeight:700}}>📌 calendário oficial</span>`}
           ${e.r === 0 && html`<span title="Sem lembrete automático">🔕</span>`}
         </div>
         ${e.o && html`<div style=${{fontSize:'12px', color:'var(--text-mid)', whiteSpace:'pre-wrap', wordBreak:'break-word'}}>${e.o}</div>`}
