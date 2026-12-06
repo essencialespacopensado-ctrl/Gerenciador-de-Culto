@@ -140,11 +140,18 @@ const { useState, useEffect, useMemo, useRef } = React;
 
 // Versão do app: mude essa string a cada publicação pra ativar o aviso de "atualização
 // disponível" pra quem já tem o app aberto em outro aparelho.
-const APP_VERSION = '2026-12-06.199';
+const APP_VERSION = '2026-12-06.200';
 // Histórico de versões — a mais recente fica PRIMEIRO. A cada publicação, adicione uma entrada
 // nova no topo (não apague as antigas: é esse histórico que aparece no botão "Novidades" 🗂️,
 // pra acompanhar o que mudou em qualquer atualização, não só na mais recente).
 const APP_CHANGELOG_HISTORY = [
+  {
+    version: '2026-12-06.200',
+    date: '06/12/2026',
+    items: [
+      "Agenda: a escolha de departamentos das notificações agora fica recolhida numa linha só (\"Avisando sobre: todos os departamentos\") e abre pelo botão \"⚙️ Escolher departamentos\". Assim os botões de departamento não aparecem mais duas vezes na tela; o filtro da lista de eventos continua igual.",
+    ],
+  },
   {
     version: '2026-12-06.199',
     date: '06/12/2026',
@@ -10919,6 +10926,7 @@ function AgendaView({ churchId, church }) {
   const [pref, setPref] = useState(() => agendaLoadPref(churchId));
   const [perm, setPerm] = useState(agendaNotifState);
   const [showDeps, setShowDeps] = useState(false);
+  const [showNotifDeps, setShowNotifDeps] = useState(false); // v.200: a escolha de departamentos das notificações fica recolhida
   const [newDep, setNewDep] = useState('');
   const [renaming, setRenaming] = useState(null); // { from, to }
   const [testMsg, setTestMsg] = useState('');
@@ -11086,11 +11094,14 @@ function AgendaView({ churchId, church }) {
           </div>
           <div style=${{fontSize:'10.5px', color:'var(--text-dim)'}}>Avisa quando alguém cria, muda ou apaga um evento, e lembra na véspera e no dia. Cada pessoa liga no próprio aparelho. Funciona com o app aberto ou em segundo plano.</div>
           ${notifOn && html`<div style=${{display:'grid', gap:'6px'}}>
-            <span style=${lbl}>Avisar este aparelho sobre:</span>
-            <div style=${{display:'flex', gap:'6px', flexWrap:'wrap'}}>
-              <button type="button" onClick=${() => savePref({ ...pref, deps: null })} style=${chip(!pref.deps, '#a3e635')}>Todos</button>
-              ${allDeps.map(d => html`<button key=${d} type="button" onClick=${() => toggleNotifDep(d)} style=${chip(!!pref.deps && pref.deps.indexOf(d) >= 0, agendaDepColor(d))}>${d}</button>`)}
+            <div style=${{display:'flex', gap:'8px', alignItems:'center', justifyContent:'space-between', flexWrap:'wrap'}}>
+              <span data-agenda="notif-resumo" style=${{fontSize:'11.5px', color:'var(--text-mid)'}}>Avisando sobre: <b style=${{color:'var(--text-hi)'}}>${!pref.deps ? 'todos os departamentos' : (pref.deps.length === 0 ? 'nenhum departamento' : (pref.deps.length <= 3 ? pref.deps.join(', ') : pref.deps.length + ' departamentos'))}</b></span>
+              <button data-agenda="notif-deps" type="button" onClick=${() => setShowNotifDeps(v => !v)} style=${{...btnGhost, padding:'5px 10px', fontSize:'11px'}}>${showNotifDeps ? 'Fechar' : '⚙️ Escolher departamentos'}</button>
             </div>
+            ${showNotifDeps && html`<div style=${{display:'flex', gap:'6px', flexWrap:'wrap'}}>
+              <button type="button" onClick=${() => savePref({ ...pref, deps: null })} style=${chip(!pref.deps, '#a3e635')}>Todos</button>
+              ${allDeps.map(d => html`<button key=${d} data-agenda-ndep=${d} type="button" onClick=${() => toggleNotifDep(d)} style=${chip(!!pref.deps && pref.deps.indexOf(d) >= 0, agendaDepColor(d))}>${d}</button>`)}
+            </div>`}
           </div>`}
           ${testMsg && html`<div style=${{fontSize:'11.5px', color:'var(--highlight)'}}>${testMsg}</div>`}
         </div>
