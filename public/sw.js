@@ -35,3 +35,17 @@ self.addEventListener('fetch', (event) => {
       .catch(() => caches.match(req).then((cached) => cached || caches.match('/')))
   );
 });
+
+// v.198 (Agenda): tocar numa notificação traz o app pra frente e abre a aba indicada (ex.: Agenda).
+self.addEventListener('notificationclick', (event) => {
+  const tab = (event.notification && event.notification.data && event.notification.data.tab) || '';
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const c of list) {
+        if ('focus' in c) { if (tab) c.postMessage({ gcTab: tab }); return c.focus(); }
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(tab ? '/?tab=' + tab : '/');
+    })
+  );
+});
