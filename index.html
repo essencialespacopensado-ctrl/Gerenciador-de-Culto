@@ -140,11 +140,18 @@ const { useState, useEffect, useMemo, useRef } = React;
 
 // Versão do app: mude essa string a cada publicação pra ativar o aviso de "atualização
 // disponível" pra quem já tem o app aberto em outro aparelho.
-const APP_VERSION = '2026-12-06.204';
+const APP_VERSION = '2026-12-11.205';
 // Histórico de versões — a mais recente fica PRIMEIRO. A cada publicação, adicione uma entrada
 // nova no topo (não apague as antigas: é esse histórico que aparece no botão "Novidades" 🗂️,
 // pra acompanhar o que mudou em qualquer atualização, não só na mais recente).
 const APP_CHANGELOG_HISTORY = [
+  {
+    version: '2026-12-11.205',
+    date: '11/12/2026',
+    items: [
+      "Liturgia: novo botão \"📄 Exportar programação em PDF\" (também em Gestão › Programação da Liturgia). Baixa um PDF do dia aberto com igreja, dia, data, horário de início, as atividades por seção (hora, nome, responsável e mídia) e ✓ nas que já foram feitas. Funciona no celular e no computador.",
+    ],
+  },
   {
     version: '2026-12-06.204',
     date: '06/12/2026',
@@ -11584,6 +11591,69 @@ function CultoLiveMode({ activities, sections, churchId, church, onUpdateChurch,
   `;
 }
 
+// v.205: exporta a programação (liturgia) do dia aberto em PDF — baixa o arquivo (jsPDF); se não carregar, abre a janela de impressão ("Salvar como PDF").
+function gcLoadJsPdf() {
+  if (window.jspdf && window.jspdf.jsPDF) return Promise.resolve(window.jspdf.jsPDF);
+  return new Promise((ok, fail) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+    sc.onload = () => (window.jspdf && window.jspdf.jsPDF) ? ok(window.jspdf.jsPDF) : fail(new Error('jsPDF'));
+    sc.onerror = () => fail(new Error('jsPDF'));
+    document.head.appendChild(sc);
+  });
+}
+async function gcExportProgramacaoPDF(o) {
+  const acts = o.activities || [];
+  const clean = (t) => String(t == null ? '' : t).replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, '').replace(/\s+/g, ' ').trim();
+  const groups = (o.sections || []).map(k => ({ title: (o.sectionLabels && o.sectionLabels[k]) || k, list: acts.filter(a => a.section === k) }));
+  const known = new Set(o.sections || []);
+  const extra = acts.filter(a => !known.has(a.section));
+  if (extra.length) groups.push({ title: 'Outras', list: extra });
+  const nome = 'Programacao-' + clean(o.dayLabel).normalize('NFD').replace(/[̀-ͯ]/g, '') + '-' + o.dateIso + '.pdf';
+  try {
+    const J = await gcLoadJsPdf();
+    const doc = new J({ unit: 'mm', format: 'a4' });
+    const W = 210, M = 14, H = 297; let y = 18;
+    const need = (h) => { if (y + h > H - 14) { doc.addPage(); y = 18; } };
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(17); doc.text(clean(o.churchName) || 'Programacao', M, y); y += 8;
+    doc.setFontSize(13); doc.text('Programação de ' + o.dayLabel + ' — ' + o.dateLabel, M, y); y += 6;
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(90);
+    doc.text((o.horaIni ? 'Começa às ' + o.horaIni + '  •  ' : '') + acts.length + ' atividade(s)', M, y); y += 5; doc.setTextColor(0);
+    doc.setDrawColor(150); doc.line(M, y, W - M, y); y += 6;
+    if (!acts.length) { doc.setFontSize(11); doc.text('Nenhuma atividade cadastrada neste dia.', M, y); }
+    groups.forEach(g => {
+      if (!g.list.length) return;
+      need(16); doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setFillColor(235, 238, 245); doc.rect(M, y - 5, W - 2 * M, 8, 'F'); doc.text(clean(g.title).toUpperCase(), M + 2, y + 0.8); y += 9;
+      doc.setFontSize(8.5); doc.setTextColor(110); doc.text('HORA', M + 2, y); doc.text('ATIVIDADE', M + 24, y); doc.text('RESPONSÁVEL', M + 112, y); doc.setTextColor(0); y += 4;
+      g.list.forEach(a => {
+        const nm = doc.splitTextToSize(clean(a.name) + (a.done ? '  (feito)' : ''), 84);
+        const rs = doc.splitTextToSize(clean(a.responsible), 66);
+        const md = a.media && a.media.title ? doc.splitTextToSize('Mídia: ' + clean(a.media.title), 84) : [];
+        const lines = Math.max(nm.length + md.length, rs.length, 1); const h = lines * 4.6 + 2.4;
+        need(h);
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text(!a.time || a.time === '--:--' ? '--:--' : String(a.time), M + 2, y);
+        doc.setFont('helvetica', 'bold'); doc.text(nm, M + 24, y);
+        doc.setFont('helvetica', 'normal'); doc.text(rs, M + 112, y);
+        if (md.length) { doc.setFontSize(8.5); doc.setTextColor(90); doc.text(md, M + 24, y + nm.length * 4.6); doc.setTextColor(0); doc.setFontSize(10); }
+        y += h; doc.setDrawColor(220); doc.line(M, y - 2.6, W - M, y - 2.6);
+      });
+      y += 4;
+    });
+    const n = doc.getNumberOfPages();
+    for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(130); doc.text('Gerenciador de Culto — página ' + i + ' de ' + n, M, H - 8); }
+    doc.save(nome);
+    return 'baixado';
+  } catch (e) {
+    const esc = (t) => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const body = groups.filter(g => g.list.length).map(g => '<h2>' + esc(g.title) + '</h2><table>' + g.list.map(a => '<tr><td class=h>' + esc(a.time && a.time !== '--:--' ? a.time : '--:--') + '</td><td><b>' + esc(a.name) + '</b>' + (a.media && a.media.title ? '<br><small>Mídia: ' + esc(a.media.title) + '</small>' : '') + '</td><td>' + esc(a.responsible) + '</td></tr>').join('') + '</table>').join('');
+    const w = window.open('', '_blank');
+    if (!w) throw new Error('bloqueado');
+    w.document.write('<!doctype html><meta charset=utf-8><title>' + esc(nome) + '</title><style>body{font-family:Arial;margin:24px}h1{font-size:20px;margin:0}h2{background:#e9edf5;padding:5px 8px;font-size:14px;margin:18px 0 4px}table{width:100%;border-collapse:collapse}td{padding:5px 6px;border-bottom:1px solid #ddd;vertical-align:top;font-size:13px}td.h{width:60px}</style><h1>' + esc(o.churchName) + '</h1><p>Programação de ' + esc(o.dayLabel) + ' — ' + esc(o.dateLabel) + (o.horaIni ? ' • começa às ' + esc(o.horaIni) : '') + '</p>' + body);
+    w.document.close(); setTimeout(() => { try { w.print(); } catch (e2) {} }, 400);
+    return 'impressao';
+  }
+}
+
 function LiturgiaView({ churchId, churchName, church, onUpdateChurch, mensagemItems, mensagemCurrent, setMensagemCurrent, toolsOnly }) {
   // Liturgia (programação do sábado) — antes só ficava salva no armazenamento local do navegador,
   // então "sumia" pra quem abria em outro computador/celular ou depois de limpar os dados do
@@ -12071,6 +12141,19 @@ function LiturgiaView({ churchId, churchName, church, onUpdateChurch, mensagemIt
     try { zerarProgramacao(true); } catch (e) {}
   };
 
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const exportarPDF = async () => {
+    if (pdfBusy) return; setPdfBusy(true);
+    try {
+      const now = new Date();
+      const alvo = (dayDef.jsDay === now.getDay()) ? new Date(now.getFullYear(), now.getMonth(), now.getDate()) : (() => { const p = nextWeekdayKey(dayDef.jsDay).split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); })();
+      const pad = (n) => String(n).padStart(2, '0');
+      await gcExportProgramacaoPDF({ churchName: churchName || (church && church.name) || '', dayLabel: dayDef.label, dateLabel: pad(alvo.getDate()) + '/' + pad(alvo.getMonth() + 1) + '/' + alvo.getFullYear(), dateIso: alvo.getFullYear() + '-' + pad(alvo.getMonth() + 1) + '-' + pad(alvo.getDate()), horaIni: horaIni || '', activities, sections, sectionLabels });
+    } catch (e) { alert('Não consegui gerar o PDF agora (' + (e && e.message || 'erro') + '). Confira a internet e tente de novo.'); }
+    setPdfBusy(false);
+  };
+  const pdfBtn = (pad) => html`<button onClick=${exportarPDF} disabled=${pdfBusy} style=${{...btnGhost, width:'100%', marginBottom:'8px', padding: pad, border:'1px solid var(--accent-1)', color:'var(--accent-1)', fontWeight:800}}>${pdfBusy ? 'Gerando PDF…' : '📄 Exportar programação em PDF'}</button>`;
+
   const totalDone = activities.filter(a=>a.done).length;
 
   // v.135: Assistente, Acrescentar Atividade, Restaurar Padrão e Tornar Padrão saíram da aba Liturgia e ficam só em Gestão › Programação da Liturgia.
@@ -12090,6 +12173,7 @@ function LiturgiaView({ churchId, churchName, church, onUpdateChurch, mensagemIt
       <div style=${{fontSize:'10.5px', color:'var(--text-dim)', marginBottom:'8px'}}>"Tornar Padrão" salva a liturgia de agora como o novo modelo. "Restaurar Padrão" volta tudo (menos o trancado 🔒) pro último modelo salvo. Pra apagar a senha ou ver versões antigas, vá em Gestão > 🔒 Liturgia Padrão.</div>
       ${makeDefaultGate && html`<${DefaultLiturgyPasswordGate} hasPassword=${!!(savedDefault && savedDefault.password)} onUnlock=${makeCurrentDefault} onClose=${()=>setMakeDefaultGate(false)} />`}
       ${adding && html`<${AddActivityForm} defaultSection=${sections[0]} activities=${activities} onAddAt=${addAt} onClose=${()=>setAdding(false)} fixedTracks=${fixedTracks} sectionLabels=${sectionLabels} />`}
+      ${pdfBtn('12px')}
       <button onClick=${openFinalize} style=${{...btnGhost, width:'100%', marginBottom:'8px', padding:'12px', border:'1px solid var(--success-1)', color:'var(--success-1)'}}>✅ Finalizar Culto</button>
       <button onClick=${()=>zerarProgramacao()} style=${{...btnGhost, width:'100%', marginBottom:'8px', padding:'12px', border:'1px solid var(--danger)', color:'var(--danger)'}}>🧹 Zerar Programação (volta exatamente pro Padrão)</button>
       ${actIsDirty(churchId, day) && html`<div style=${{fontSize:'11.5px', color:'var(--highlight)', marginBottom:'8px'}}>⚠️ A última alteração ainda não chegou na nuvem. Está salva neste aparelho e o app tenta enviar de novo sozinho.</div>`}
@@ -12140,6 +12224,7 @@ function LiturgiaView({ churchId, churchName, church, onUpdateChurch, mensagemIt
       <button onClick=${()=>{ if (!horaIni) { setHoraDraft(''); setAutoAsk({ step: 'hora', thenLive: true }); } else setLiveMode(true); }} style=${{...btnPrimary, width:'100%', marginBottom:'20px', padding:'16px', fontSize:'15px', display:'flex', alignItems:'center', justifyContent:'center', gap:'8px'}}>
         ▶️ Iniciar Modo Ao Vivo
       </button>
+      ${pdfBtn('14px')}
       <button onClick=${openFinalize} style=${{...btnGhost, width:'100%', marginBottom:'20px', padding:'14px', fontSize:'14px', fontWeight:800, border:'1.5px solid var(--success-1)', color:'var(--success-1)'}}>✅ Finalizar Culto</button>
       ${!isSabado && html`<div style=${{display:'grid', gridTemplateColumns:'1fr 1fr', gap:'8px', marginBottom:'20px'}}>
         <button onClick=${()=>setAdding(v=>!v)} style=${{...btnGhost, padding:'12px', border:'1.5px dashed var(--border-soft)', fontWeight:700}}>➕ Acrescentar Atividade (${dayDef.label})</button>
